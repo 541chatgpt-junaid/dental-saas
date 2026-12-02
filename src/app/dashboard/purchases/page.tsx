@@ -9,6 +9,7 @@ import Sidebar from "@/components/Sidebar";
 import { useCurrency } from "@/lib/useCurrency";
 import { useClinic } from "@/lib/ClinicContext";
 import FormError from "@/components/FormError";
+import PurchaseImport from "@/components/PurchaseImport";
 import { dateOrToday, firstError, readAmount, saveErrorMessage, todayISO } from "@/lib/formSave";
 
 interface Purchase {
@@ -33,6 +34,8 @@ interface StockItem { id: number; name: string; category: string | null; quantit
 export default function Purchases() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [notice, setNotice] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState("all");
@@ -223,8 +226,18 @@ export default function Purchases() {
             <h2 className="text-xl md:text-2xl font-semibold text-brand-800">Purchases</h2>
             <p className="text-sm text-brand-600 mt-1">Track all inventory purchases</p>
           </div>
-          <button onClick={() => { resetForm(); setShowForm(true); }} className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 md:px-5 md:py-2.5 rounded-lg text-sm font-medium">+ Add</button>
+          <div className="flex gap-2">
+            <button onClick={() => { resetForm(); setNotice(""); setShowImport(v => !v); }} className="border border-brand-200 bg-white text-brand-700 px-3 py-2 md:px-4 md:py-2.5 rounded-lg text-sm font-medium">Import file</button>
+            <button onClick={() => { resetForm(); setShowImport(false); setShowForm(true); }} className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 md:px-5 md:py-2.5 rounded-lg text-sm font-medium">+ Add</button>
+          </div>
         </div>
+
+        {notice && <p role="status" className="mb-4 rounded-lg bg-emerald-50 text-emerald-700 text-sm px-4 py-2">{notice}</p>}
+        {showImport && (
+          <PurchaseImport items={items} linkEnabled={linkEnabled} clinicId={clinicId ?? null} symbol={symbol}
+            onClose={() => setShowImport(false)}
+            onDone={n => { setShowImport(false); setNotice(`${n} purchase${n === 1 ? "" : "s"} imported${linkEnabled ? " and added to inventory" : ""}.`); fetchPurchases(); fetchItems(); }} />
+        )}
 
         <div className="stagger grid grid-cols-3 gap-3 md:gap-4 mb-6">
           <div className="bg-white rounded-xl p-3 md:p-4 border border-brand-100">
