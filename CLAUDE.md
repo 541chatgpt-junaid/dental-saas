@@ -50,8 +50,8 @@ No key is hardcoded anywhere; keys live only in the server environment.
 Run the `supabase_*.sql` files in the Supabase SQL Editor, each is safe to re-run. Order:
 `supabase_migration`, `demo_requests`, `reviews`, `rate_limits`, `clinic_features`, `clinic_tools`, `online_booking`,
 `billing_ledger`, `staff_permissions`, `tenant_isolation`, `clinical`, `patient_fields`, `treatment_master`, `clinic_logos`,
-`onboarding`, `online_payments`, `patient_forms`, `staff_write_lock`, `reminders`, `vat`, then **`enterprise`, then `ai`**
-(`ai` uses a function `enterprise` creates; `enterprise` adds the branch rule only to tables that already exist, so run it after the others).
+`onboarding`, `online_payments`, `patient_forms`, `staff_write_lock`, `reminders`, `vat`, then **`enterprise`, then `ai`, then `purchase_stock`**
+(`purchase_stock` links purchases to inventory: it adds stock on save and corrects it on edit/delete; `ai` uses a function `enterprise` creates; `enterprise` adds the branch rule only to tables that already exist, so run it after the others).
 In Supabase also turn on Authentication > MFA (TOTP) for two-factor sign-in.
 
 ## Architecture
