@@ -24,7 +24,11 @@ interface Purchase {
   date: string;
   notes: string;
   user_id: string;
+  material_id?: number | null;
+  applied_qty?: number | null;
 }
+
+interface StockItem { id: number; name: string; category: string | null; quantity: number | null; unit: string | null; supplier: string | null }
 
 export default function Purchases() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
@@ -34,6 +38,11 @@ export default function Purchases() {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [saveError, setSaveError] = useState("");
+  // Inventory link: "" = not linked, "new" = create an inventory item, otherwise a materials id.
+  // linkEnabled stays false until supabase_purchase_stock.sql has been run, so the page keeps working before that.
+  const [items, setItems] = useState<StockItem[]>([]);
+  const [linkEnabled, setLinkEnabled] = useState(false);
+  const [materialId, setMaterialId] = useState("");
   const [form, setForm] = useState({
     item_name: "", category: "Consumable", quantity: "",
     unit: "Box", price_per_unit: "", supplier: "", date: todayISO(), notes: "",
@@ -48,6 +57,15 @@ export default function Purchases() {
     if (data) setPurchases(data);
   };
 
+  const fetchItems = async () => {
+    const supabase = createClient();
+    const probe = await supabase.from("purchases").select("material_id").limit(1);
+    setLinkEnabled(!probe.error);
+    if (probe.error) return;
+    const { data } = await supabase.from("materials").select("id, name, category, quantity, unit, supplier").order("name");
+    if (data) setItems(data as StockItem[]);
+  };
+
   useEffect(() => {
     const checkUser = async () => {
       const supabase = createClient();
@@ -56,6 +74,7 @@ export default function Purchases() {
     };
     checkUser();
     fetchPurchases();
+    fetchItems();
   }, [router]);
 
   const resetForm = () => {
@@ -63,7 +82,25 @@ export default function Purchases() {
     setShowForm(false);
     setEditingId(null);
     setSaveError("");
+    setMaterialId("");
   };
+
+  /** Picking an inventory item fills in what the item already knows */
+  const pickItem = (value: string) => {
+    setMaterialId(value);
+    const it = items.find(i => String(i.id) === value);
+    if (!it) return;
+    setForm(f => ({
+      ...f, item_name: it.name || f.item_name, category: it.category || f.category,
+      unit: it.unit || f.unit, supplier: it.supplier || f.supplier,
+    }));
+  };
+
+  /** Stock this purchase will add, and the change against what it added before (edit) */
+  const stockQty = Math.max(0, parseInt(form.quantity) || 0);
+  const editing = purchases.find(p => p.id === editingId);
+  const alreadyAdded = editing && String(editing.material_id ?? "") === materialId ? (editing.applied_qty || 0) : 0;
+  const stockDelta = stockQty - alreadyAdded;
 
   /** Validated row from the form, or an error message naming the problem */
   const purchaseRow = () => {
@@ -78,8 +115,19 @@ export default function Purchases() {
         quantity: qty.value, unit: form.unit,
         price_per_unit: price.value, total_price: qty.value * price.value,
         supplier: form.supplier, date: dateOrToday(form.date), notes: form.notes,
+        ...(linkEnabled && materialId !== "new" ? { material_id: materialId ? Number(materialId) : null } : {}),
       },
     };
+  };
+
+  /** "+ New inventory item": create it with no stock, the purchase then adds the stock */
+  const createItem = async (): Promise<{ id: number | null; error: string }> => {
+    const { data, error } = await createClient().from("materials").insert([{
+      name: form.item_name.trim(), category: form.category, unit: form.unit,
+      supplier: form.supplier, quantity: 0, clinic_id: clinicId,
+    }]).select("id").single();
+    if (error || !data) return { id: null, error: saveErrorMessage(error, "inventory item") };
+    return { id: data.id as number, error: "" };
   };
 
   const handleAdd = async () => {
@@ -87,7 +135,13 @@ export default function Purchases() {
     if (!row) { setSaveError(invalid!); return; }
     setLoading(true);
     setSaveError("");
-    const { error } = await createClient().from("purchases").insert([{ ...row, clinic_id: clinicId }]);
+    let linked: { material_id?: number } = {};
+    if (linkEnabled && materialId === "new") {
+      const made = await createItem();
+      if (made.id === null) { setLoading(false); setSaveError(made.error); return; }
+      linked = { material_id: made.id };
+    }
+    const { error } = await createClient().from("purchases").insert([{ ...row, ...linked, clinic_id: clinicId }]);
     setLoading(false);
     // On failure the form stays open with everything typed
     if (error) { setSaveError(saveErrorMessage(error, "purchase")); return; }
@@ -101,11 +155,18 @@ export default function Purchases() {
     if (!row) { setSaveError(invalid!); return; }
     setLoading(true);
     setSaveError("");
-    const { error } = await createClient().from("purchases").update(row).eq("id", editingId);
+    let linked: { material_id?: number } = {};
+    if (linkEnabled && materialId === "new") {
+      const made = await createItem();
+      if (made.id === null) { setLoading(false); setSaveError(made.error); return; }
+      linked = { material_id: made.id };
+    }
+    const { error } = await createClient().from("purchases").update({ ...row, ...linked }).eq("id", editingId);
     setLoading(false);
     if (error) { setSaveError(saveErrorMessage(error, "purchase")); return; }
     resetForm();
     fetchPurchases();
+    fetchItems();
   };
 
   const openEdit = (p: Purchase) => {
@@ -117,15 +178,23 @@ export default function Purchases() {
       price_per_unit: p.price_per_unit.toString(),
       supplier: p.supplier || "", date: p.date || todayISO(), notes: p.notes || "",
     });
+    setMaterialId(p.material_id ? String(p.material_id) : "");
     setShowForm(false);
   };
 
   const handleDelete = async (id: number) => {
-    if (!confirm("Delete this purchase?")) return;
+    const p = purchases.find(x => x.id === id);
+    const it = p?.material_id ? items.find(i => i.id === p.material_id) : undefined;
+    const added = p?.applied_qty || 0;
+    const msg = it && added > 0
+      ? `Delete this purchase? It added ${added} ${it.unit || ""} to ${it.name}, so deleting it takes that off the stock.`
+      : "Delete this purchase?";
+    if (!confirm(msg)) return;
     const supabase = createClient();
     const { error } = await supabase.from("purchases").delete().eq("id", id);
     if (error) alert(saveErrorMessage(error, "purchase").replace("save", "delete"));
     fetchPurchases();
+    fetchItems();
   };
 
   const today = new Date().toISOString().split("T")[0];
@@ -180,6 +249,16 @@ export default function Purchases() {
             <h3 className="text-sm font-semibold text-brand-800 mb-4">{editingId ? "Edit Purchase" : "New Purchase"}</h3>
             <FormError message={saveError} />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
+              {linkEnabled && (
+                <div className="md:col-span-2">
+                  <label className="block text-xs text-brand-600 mb-1">Inventory item (stock goes up when you save)</label>
+                  <select aria-label="Inventory item" value={materialId} onChange={e => pickItem(e.target.value)} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
+                    <option value="">— Not linked to inventory —</option>
+                    {items.map(i => <option key={i.id} value={i.id}>{i.name} ({i.quantity ?? 0} {i.unit || ""} in stock)</option>)}
+                    <option value="new">+ New inventory item</option>
+                  </select>
+                </div>
+              )}
               <input placeholder="Item Name" value={form.item_name} onChange={e => setForm({...form, item_name: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <select value={form.category} onChange={e => setForm({...form, category: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
                 <option>Consumable</option><option>Instrument</option><option>Medicine</option><option>PPE</option><option>Other</option>
@@ -196,6 +275,15 @@ export default function Purchases() {
               </div>
               <input placeholder="Notes (optional)" value={form.notes} onChange={e => setForm({...form, notes: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
             </div>
+            {linkEnabled && materialId && stockQty > 0 && (
+              <p className="mt-3 text-xs text-brand-600" data-testid="stock-preview">
+                {materialId === "new"
+                  ? `A new inventory item will be created with ${stockQty} ${form.unit} in stock.`
+                  : editingId && alreadyAdded > 0
+                    ? `Inventory stock changes by ${stockDelta > 0 ? "+" : ""}${stockDelta} ${form.unit}.`
+                    : `Inventory stock goes up by ${stockQty} ${form.unit}.`}
+              </p>
+            )}
             {form.quantity && form.price_per_unit && (
               <div className="mt-3 bg-brand-50 rounded-lg px-4 py-2 flex justify-between">
                 <span className="text-sm text-brand-600">Total:</span>
@@ -233,6 +321,7 @@ export default function Purchases() {
                     <div>
                       <p className="font-medium text-brand-800 text-sm">{p.item_name}</p>
                       <p className="text-xs text-brand-500">{p.category} · {p.supplier}</p>
+                      {p.material_id ? <p className="text-xs text-emerald-600">Added to inventory</p> : null}
                     </div>
                     <p className="font-semibold text-red-600 text-sm">{symbol} {p.total_price?.toLocaleString()}</p>
                   </div>
@@ -270,6 +359,7 @@ export default function Purchases() {
                       <td className="px-4 py-3">
                         <p className="font-medium text-brand-800">{p.item_name}</p>
                         {p.notes && <p className="text-xs text-brand-400">{p.notes}</p>}
+                        {p.material_id ? <p className="text-xs text-emerald-600">Added to inventory</p> : null}
                       </td>
                       <td className="px-4 py-3"><span className="bg-brand-100 text-brand-700 text-xs px-2 py-1 rounded-full">{p.category}</span></td>
                       <td className="px-4 py-3 text-brand-700">{p.quantity} {p.unit}</td>
