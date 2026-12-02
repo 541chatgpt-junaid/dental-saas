@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { staffContext } from "@/lib/serverUser";
 import { appOrigin } from "@/lib/payments/engine";
 import { fail } from "@/lib/ai/guard";
+import { patientInBranch } from "@/lib/branchGuard";
 import { slotOf } from "@/lib/reminders/schedule";
 
 // Staff approval of an AI draft. This is the ONLY step that lets AI-drafted text leave the screen:
@@ -20,6 +21,7 @@ export async function POST(request: Request) {
   const { data: d } = await s.db.from("ai_drafts").select("id, tool, ref, patient_id, status").eq("id", String(b?.draftId ?? "")).eq("clinic_id", s.clinicId).maybeSingle();
   if (!d) return fail("Draft not found.", 404);
   if (d.status !== "draft") return fail("That draft was already approved.", 409);
+  if (d.patient_id !== null && !(await patientInBranch(s, Number(d.patient_id)))) return fail("Draft not found.", 404);
   const needs = d.tool === "recall" ? "Recalls" : d.tool === "review_request" ? "Appointments" : d.tool === "review_reply" ? "owner" : "Patients";
   if (needs === "owner" ? !s.owner : !s.can(needs)) return fail("You do not have access to approve this.", 403);
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AiError } from "@/lib/ai/provider";
 import { aiGuard, fail } from "@/lib/ai/guard";
+import { patientInBranch } from "@/lib/branchGuard";
 import { draftVisitNote } from "@/lib/ai/tools";
 
 // AI scribe: a dictated (or typed) note becomes a structured visit-note DRAFT. It is not saved
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
   const patientId = Number.isInteger(Number(b?.patientId)) ? Number(b.patientId) : null;
   if (patientId !== null) {
     const { data: p } = await s.db.from("patients").select("id").eq("id", patientId).eq("clinic_id", s.clinicId).maybeSingle();
-    if (!p) return fail("Patient not found.", 404);
+    if (!p || !(await patientInBranch(s, patientId))) return fail("Patient not found.", 404);
   }
   const { data: tr } = await s.db.from("treatment_presets").select("name").eq("clinic_id", s.clinicId).order("name");
   try {

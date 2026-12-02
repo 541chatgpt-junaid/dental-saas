@@ -17,7 +17,8 @@ export default function ForgotPassword() {
     setError("");
     const supabase = createClient();
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: "https://dental-saas-lac.vercel.app/reset-password",
+      // the address this page is served from, so the link works on any domain (preview, custom domain) and not only one
+      redirectTo: `${window.location.origin}/reset-password`,
     });
     if (error) {
       setError(error.message);
