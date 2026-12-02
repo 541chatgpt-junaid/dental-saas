@@ -33,6 +33,7 @@ Scheduled jobs (optional; without them automatic reminders and backups never run
 ```
 CRON_SECRET           # shared secret. Call GET/POST /api/cron/messages and /api/cron/backups about every 15 minutes
                       # with "Authorization: Bearer <CRON_SECRET>" (any cron service; there is no vercel.json)
+                      # /api/cron/backups answers at once and takes the snapshots after the response (schedulers time out at ~30s)
 WHATSAPP_API_BASE     # only to point the clinics' WhatsApp Cloud API sending at a different (e.g. test) endpoint
 ```
 

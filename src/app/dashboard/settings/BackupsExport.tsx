@@ -73,7 +73,7 @@ export default function BackupsExport() {
 
       <section className={card}>
         <h3 className="text-sm font-semibold text-brand-800">Scheduler and your database provider&apos;s backups</h3>
-        <p className="mt-1 text-xs text-brand-400">Snapshots are taken when this address is called, so set a job to call it every 15 minutes (it takes a few clinics at a time and skips any with a snapshot from the last 20 hours). Send the server&apos;s <code>CRON_SECRET</code> as <code>Authorization: Bearer &lt;secret&gt;</code>.</p>
+        <p className="mt-1 text-xs text-brand-400">Snapshots are taken when this address is called, so set a job to call it every hour (it answers at once, then takes up to 5 clinics&apos; snapshots, and skips any clinic with a snapshot from the last 20 hours). Send the server&apos;s <code>CRON_SECRET</code> as <code>Authorization: Bearer &lt;secret&gt;</code>.</p>
         <p className="mt-2 break-all rounded-lg bg-brand-50 px-3 py-2 text-xs text-brand-700">{origin}/api/cron/backups</p>
         <p className="mt-3 text-xs text-brand-400">These snapshots are a second layer. To recover a whole lost database, use your database provider&apos;s own backups (Supabase: daily backups on paid plans, point-in-time recovery as an add-on; see Database &gt; Backups in your Supabase dashboard).</p>
       </section>
