@@ -29,6 +29,30 @@ APP_URL               # public https origin of the app, used for payment links a
 STRIPE_API_BASE / JAZZCASH_BASE_URL / EASYPAISA_BASE_URL   # only to point at a different (e.g. test) gateway
 ```
 
+Scheduled jobs (optional; without them automatic reminders and backups never run):
+```
+CRON_SECRET           # shared secret. Call GET/POST /api/cron/messages and /api/cron/backups about every 15 minutes
+                      # with "Authorization: Bearer <CRON_SECRET>" (any cron service; there is no vercel.json)
+WHATSAPP_API_BASE     # only to point the clinics' WhatsApp Cloud API sending at a different (e.g. test) endpoint
+```
+
+AI drafting (optional; off until the clinic owner switches it on; without a provider the buttons do not appear):
+```
+ANTHROPIC_API_KEY     # Anthropic Messages API (AI_MODEL optional; defaults to a Sonnet model)
+AI_PROVIDER=openai    # or: any OpenAI-compatible chat endpoint, with AI_API_KEY, AI_BASE_URL and AI_MODEL
+AI_API_KEY / AI_BASE_URL / AI_MODEL   # override the key / endpoint / model of either provider
+```
+No key is hardcoded anywhere; keys live only in the server environment.
+
+## Database setup
+
+Run the `supabase_*.sql` files in the Supabase SQL Editor, each is safe to re-run. Order:
+`supabase_migration`, `demo_requests`, `reviews`, `rate_limits`, `clinic_features`, `clinic_tools`, `online_booking`,
+`billing_ledger`, `staff_permissions`, `tenant_isolation`, `clinical`, `patient_fields`, `treatment_master`, `clinic_logos`,
+`onboarding`, `online_payments`, `patient_forms`, `staff_write_lock`, `reminders`, `vat`, then **`enterprise`, then `ai`**
+(`ai` uses a function `enterprise` creates; `enterprise` adds the branch rule only to tables that already exist, so run it after the others).
+In Supabase also turn on Authentication > MFA (TOTP) for two-factor sign-in.
+
 ## Architecture
 
 **DentEase** is a dental clinic management SaaS. Stack: Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4, Supabase (PostgreSQL + Auth).
@@ -50,6 +74,10 @@ All data access goes through Supabase:
 - API routes (`src/app/api/`) use the service role key for admin operations
 - Dashboard pages fetch data client-side in `useEffect` hooks via the Supabase JS client
 - Key tables: `patients`, `appointments`, `doctors`, `labs`, `staff`, `materials`, `purchases`, `expenses`, `settings`
+
+### Branches
+
+Branch-scoped tables carry `branch_id`; the database applies a restrictive RLS rule per branch (owners and admins: all branches; other staff: the branches assigned to them, else the Main branch). The browser tells the database which branch it is working in with the `x-branch-id` header (`src/lib/supabase.ts`). Server routes use a service-role client, which skips RLS, so any route that acts on a patient, invoice, recall or message by id must call `inBranch` / `patientInBranch` / `invoiceInBranch` from `src/lib/branchGuard.ts` after `staffContext()`.
 
 ### Permissions Model
 

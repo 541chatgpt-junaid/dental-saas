@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { staffContext } from "@/lib/serverUser";
+import { invoiceInBranch } from "@/lib/branchGuard";
 import { invoiceDue } from "@/lib/payments/engine";
 import { ADVANCE_NOTE, syncInvoice } from "@/lib/ledger";
 
@@ -18,7 +19,8 @@ export async function POST(request: Request) {
   if (!targetId || !advanceId || targetId === advanceId) return fail("Invalid request.");
 
   const [target, adv] = await Promise.all([invoiceDue(s.db, targetId), invoiceDue(s.db, advanceId)]);
-  if (!target || !adv || target.invoice.clinic_id !== s.clinicId || adv.invoice.clinic_id !== s.clinicId) return fail("Invoice not found.", 404);
+  if (!target || !adv || target.invoice.clinic_id !== s.clinicId || adv.invoice.clinic_id !== s.clinicId
+    || !(await invoiceInBranch(s, targetId)) || !(await invoiceInBranch(s, advanceId))) return fail("Invoice not found.", 404);
   if (!adv.advance || String(adv.invoice.status || "").toLowerCase() === "cancelled" || adv.paid <= 0) return fail("That advance fee has already been applied or was never paid.");
   if (target.advance || !target.payable) return fail("The advance fee can only be applied to a normal, open invoice.");
   if (!target.invoice.patient_id || target.invoice.patient_id !== adv.invoice.patient_id) return fail("The advance fee belongs to a different patient.");

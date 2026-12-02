@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AiError } from "@/lib/ai/provider";
 import { aiGuard, fail } from "@/lib/ai/guard";
+import { patientInBranch } from "@/lib/branchGuard";
 import { draftRecall, draftReviewReply, draftReviewRequest, recallFacts, replyFacts, reviewFacts, type Drafted, type Language } from "@/lib/ai/tools";
 
 // Draft a recall message, a review request or a reply to a review. The result is a DRAFT:
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
       const f = tool === "recall" ? await recallFacts(s.db, s.clinicId, String(b?.recallId ?? "")) : await reviewFacts(s.db, s.clinicId, Number(b?.appointmentId));
       if ("error" in f) return fail(String(f.error), 404);
       // The same rule as the automatic messages: no contact consent on record, no message
+      if (!(await patientInBranch(s, f.patient.id))) return fail("Patient not found.", 404);
       if (f.patient.contact_consent !== true) return fail("This patient has no contact consent on record, so no message can be drafted or sent. Record their agreement on the patient record first.", 409);
       if (f.phone.replace(/\D/g, "").length < 7) return fail("This patient has no phone number on record.", 409);
       patientId = f.patient.id; ref = tool === "recall" ? String(b.recallId) : String(b.appointmentId);
