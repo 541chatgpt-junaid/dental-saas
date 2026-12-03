@@ -2,14 +2,14 @@
 import { useEffect, useState } from "react";
 import { doctorName, titleCase } from "@/lib/personName";
 import EmptyState from "@/components/EmptyState";
-import { CalendarDays, Users } from "lucide-react";
+import { CalendarDays, CalendarPlus, ListOrdered, Receipt, ShoppingCart, UserPlus, Users, type LucideIcon } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import { useCurrency } from "@/lib/useCurrency";
 import CountUp from "@/components/CountUp";
 import Link from "next/link";
-import { BellRing, ChevronRight, Globe, PackageX } from "lucide-react";
+import { ArrowUpRight, BellRing, ChevronRight, Globe, PackageX } from "lucide-react";
 import { useClinic } from "@/lib/ClinicContext";
 import { formatDate } from "@/lib/dateFormat";
 import { todayISO } from "@/lib/formSave";
@@ -34,6 +34,46 @@ const apptBadge = (s: string) =>
 /** The last 7 calendar days (today first) as YYYY-MM-DD in the clinic's local time */
 const lastSevenDates = () => Array.from({ length: 7 }, (_, i) => new Date(Date.now() - i * 86400000).toLocaleDateString("en-CA"));
 
+type TrendRow = { key: string; label: string; count: number };
+
+/** Local-time [start, end) of a calendar day / month, as ISO strings for a database filter */
+const dayBounds = (isoDate: string) => {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return [new Date(y, m - 1, d).toISOString(), new Date(y, m - 1, d + 1).toISOString()] as const;
+};
+const monthBounds = (offset: number) => {
+  const n = new Date();
+  return [new Date(n.getFullYear(), n.getMonth() - offset, 1), new Date(n.getFullYear(), n.getMonth() - offset + 1, 1)] as const;
+};
+
+const greeting = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+
+/** Small line chart of daily collections (oldest to newest) */
+function Sparkline({ values }: { values: number[] }) {
+  const max = Math.max(1, ...values);
+  const w = 300, h = 80, step = w / Math.max(1, values.length - 1);
+  const pts = values.map((v, i) => [i * step, h - 8 - (v / max) * (h - 20)] as const);
+  const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const last = pts[pts.length - 1];
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-20" preserveAspectRatio="none" role="img" aria-label="Collections over the last 14 days">
+      <path d={`${line} L${w},${h} L0,${h} Z`} fill="rgba(201,168,76,0.15)" />
+      <path d={line} fill="none" stroke="#c9a84c" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+      {last && <circle cx={last[0]} cy={last[1]} r="4" fill="#c9a84c" stroke="#0f1d3d" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
+    </svg>
+  );
+}
+
+const card = "rounded-2xl border border-brand-200 bg-white shadow-sm";
+
+const QUICK: { label: string; href: string; icon: LucideIcon; permission: string; tint: string }[] = [
+  { label: "Add Patient", href: "/dashboard/patients", icon: UserPlus, permission: "Patients", tint: "bg-gold/15 text-[#8a6d12]" },
+  { label: "Appointment", href: "/dashboard/appointments", icon: CalendarPlus, permission: "Appointments", tint: "bg-blue-50 text-blue-600" },
+  { label: "Walk-in Queue", href: "/dashboard/queue", icon: ListOrdered, permission: "Queue", tint: "bg-emerald-50 text-emerald-600" },
+  { label: "Billing", href: "/dashboard/billing", icon: Receipt, permission: "Billing", tint: "bg-rose-50 text-rose-500" },
+  { label: "Purchases", href: "/dashboard/purchases", icon: ShoppingCart, permission: "Purchases", tint: "bg-violet-50 text-violet-600" },
+];
+
 const badge = (s: string) =>
   s === "Paid" ? "bg-green-100 text-green-700" : s === "Partial" ? "bg-yellow-100 text-yellow-700" : s === "Overdue" ? "bg-red-100 text-red-700" : s === "—" ? "bg-gray-100 text-gray-500" : "bg-orange-100 text-orange-700";
 
@@ -53,9 +93,13 @@ export default function Dashboard() {
   const [bookingRequests, setBookingRequests] = useState(0);
   const [stockAlerts, setStockAlerts] = useState({ low: 0, expiring: 0 });
   const [recentPatients, setRecentPatients] = useState<RecentPatient[]>([]);
+  const [trendMode, setTrendMode] = useState<"day" | "month">("day");
+  const [perMonth, setPerMonth] = useState<TrendRow[]>([]);
+  const [revTrend, setRevTrend] = useState<number[]>([]);
+  const [allowed, setAllowed] = useState<string[] | null>(null);
   const [todayList, setTodayList] = useState<TodayPatient[]>([]);
   const [todayAppts, setTodayAppts] = useState<TodayAppt[]>([]);
-  const [perDay, setPerDay] = useState<{ date: string; count: number }[]>([]);
+  const [perDay, setPerDay] = useState<TrendRow[]>([]);
   const router = useRouter();
   const { symbol } = useCurrency();
   const { clinicId } = useClinic();
@@ -84,7 +128,10 @@ export default function Dashboard() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { router.push("/"); return; }
       // Greeting name: staff row name, else auth metadata, else the email's local part
-      const { data: staffRow } = await supabase.from("staff").select("name").eq("user_id", user.id).maybeSingle();
+      const { data: staffRow } = await supabase.from("staff").select("name, role, permissions").eq("user_id", user.id).maybeSingle();
+      // Quick actions follow the same rule as the sidebar: owners and admins see everything
+      const role = String(staffRow?.role || "").toLowerCase();
+      if (staffRow && role !== "admin" && role !== "superadmin") setAllowed(staffRow.permissions ? String(staffRow.permissions).split(",").map((x: string) => x.trim()) : []);
       const meta = (user.user_metadata || {}) as Record<string, unknown>;
       const raw = String(staffRow?.name || meta.full_name || meta.name || (user.email || "").split("@")[0] || "").trim();
       setUserName(titleCase(raw.replace(/[._]+/g, " ")));
@@ -104,17 +151,19 @@ export default function Dashboard() {
         supabase.from("invoice_items").select("description"),
         supabase.from("labs").select("id", { count: "exact", head: true }).eq("status", "Pending"),
         loadLedger(supabase, { clinicId, select: "id, patient_id, status, subtotal, discount, total, amount_paid, due_date, created_at, notes" }).catch(() => null),
-        // Patients registered in the last 7 days (a day earlier on both ends covers any timezone), counted per local date below
-        supabase.from("patients").select("created_at").gte("created_at", new Date(Date.now() - 8 * 86400000).toISOString()),
+        // Patients registered per day (last 7 days) and per month (last 6): exact counts, not capped by a row limit
+        Promise.all(days.map(d => { const [a, b] = dayBounds(d); return supabase.from("patients").select("id", { count: "exact", head: true }).gte("created_at", a).lt("created_at", b); })),
         supabase.from("appointments").select("id, patient_name, doctor_name, treatment, time, date, status").eq("date", todayISO()).order("time", { ascending: true }),
         supabase.from("visits").select("patient_id, patient_name, doctor_name, treatment").eq("visit_date", todayISO()).limit(300),
       ]);
 
-      if (dayRows.data) {
-        const counts: Record<string, number> = {};
-        dayRows.data.forEach(r => { const d = new Date(r.created_at as string).toLocaleDateString("en-CA"); counts[d] = (counts[d] || 0) + 1; });
-        setPerDay(days.map(date => ({ date, count: counts[date] || 0 })));
-      }
+      setPerDay(days.map((date, i) => ({ key: date, label: date === todayISO() ? "Today" : formatDate(date), count: dayRows[i].count ?? 0 })));
+      const monthCounts = await Promise.all(Array.from({ length: 6 }, (_, i) => {
+        const [a, b] = monthBounds(i);
+        return supabase.from("patients").select("id", { count: "exact", head: true }).gte("created_at", a.toISOString()).lt("created_at", b.toISOString())
+          .then(r => ({ key: a.toISOString().slice(0, 7), label: a.toLocaleDateString("en-GB", { month: "short", year: "numeric" }), count: r.count ?? 0 }));
+      }));
+      setPerMonth(monthCounts);
       if (apptRows.data) setTodayAppts(apptRows.data as TodayAppt[]);
 
       setTotalPatients(total.count ?? 0);
@@ -138,6 +187,11 @@ export default function Dashboard() {
         const paid = countedPayments(ledger.payments, ledger.invoices);
         setTodayRevenue(sumPaymentsBetween(paid, new Date(`${today}T00:00:00Z`), tomorrow));
         setRevenueThisMonth(sumPaymentsBetween(paid, monthStart));
+        setRevTrend(Array.from({ length: 14 }, (_, i) => {
+          const day = new Date(); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - (13 - i));
+          const next = new Date(day); next.setDate(next.getDate() + 1);
+          return sumPaymentsBetween(paid, day, next);
+        }));
         const open = ledger.invoices.filter(i => i.counted && i.balance > 0);
         setPendingFees(open.reduce((sum, i) => sum + i.balance, 0));
         setPendingPayments(open.filter(i => i.state === "Overdue").reduce((sum, i) => sum + i.balance, 0));
@@ -174,14 +228,18 @@ export default function Dashboard() {
     fetchData();
   }, [router, today, clinicId]);
 
+  const trend = trendMode === "day" ? perDay : perMonth;
+  const trendMax = Math.max(1, ...trend.map(t => t.count));
+  const trendSum = trend.reduce((n, t) => n + t.count, 0);
+  const actions = QUICK.filter(a => !allowed || allowed.includes(a.permission));
+
   return (
     <div className="min-h-screen flex bg-brand-50">
       <Sidebar />
-      <div className="animate-page flex-1 p-4 md:p-8 mt-14 md:mt-0">
+      <div className="animate-page flex-1 min-w-0 p-4 md:p-8 mt-14 md:mt-0">
         <div className="mb-6">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.25em] text-gold">Overview</p>
-          <h2 className="mt-1 text-2xl md:text-3xl font-semibold text-brand-800 tracking-tight">Dashboard</h2>
-          <p className="text-sm text-gray-500 mt-1">Welcome back{userName ? `, ${userName}` : ""}</p>
+          <h2 className="text-2xl md:text-3xl font-semibold text-brand-800 tracking-tight">{greeting()}{userName ? `, ${userName}` : ""}</h2>
+          <p className="text-sm text-gray-500 mt-1">{formatDate(new Date(), { weekday: true })} · here is what is happening at your clinic today.</p>
         </div>
 
         {sampleCount > 0 && (
@@ -228,107 +286,133 @@ export default function Dashboard() {
           </Link>
         )}
 
-        <div className="stagger grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-4">
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Patients Today</p>
-            <p className="text-2xl md:text-3xl font-bold text-brand-800"><CountUp value={todayPatients} /></p>
-            <p className="text-xs text-gray-400 mt-1">New + visited</p>
+        {/* Row 1: money, today's appointments, patient trend */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+          <div className="rounded-2xl bg-[#13244a] ring-1 ring-white/10 text-white p-5 md:p-6 shadow-sm flex flex-col" data-testid="revenue-card">
+            <p className="text-xs font-semibold uppercase tracking-wide text-white/60">Revenue this month</p>
+            <p className="mt-2 text-3xl md:text-4xl font-bold">{symbol} <CountUp value={revenueThisMonth} /></p>
+            <p className="mt-1 text-xs text-white/60">Collected today: <span className="font-semibold text-gold">{symbol} <CountUp value={todayRevenue} /></span></p>
+            <div className="mt-3 flex-1 flex items-end">{revTrend.length > 1 && <Sparkline values={revTrend} />}</div>
+            <p className="text-[11px] text-white/50 mb-3">Daily collections, last 14 days</p>
+            <Link href="/dashboard/billing" className="inline-flex w-fit items-center gap-2 rounded-full bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-medium">View billing <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Link>
           </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Revenue Today</p>
-            <p className="text-lg md:text-2xl font-bold text-brand-800">{symbol} <CountUp value={todayRevenue} /></p>
-            <p className="text-xs text-gray-400 mt-1">Collected today</p>
-          </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Total Patients</p>
-            <p className="text-2xl md:text-3xl font-bold text-brand-800"><CountUp value={totalPatients} /></p>
-            <p className="text-xs text-gray-400 mt-1">All time</p>
-            {perDay.length > 0 && (
-              <ul className="mt-3 space-y-0.5 border-t border-brand-100 pt-2" aria-label="New patients in the last 7 days" data-testid="patients-per-day">
-                {perDay.map(d => (
-                  <li key={d.date} className="flex justify-between text-[11px] text-gray-500">
-                    <span>{d.date === todayISO() ? "Today" : formatDate(d.date)}</span>
-                    <span className={d.count > 0 ? "font-semibold text-brand-700" : ""}>{d.count > 0 ? `+${d.count}` : "—"}</span>
-                  </li>
-                ))}
+
+          <div className={`${card} p-5 md:p-6 flex flex-col`} data-testid="today-appointments">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-brand-800">Today&apos;s Appointments{shownAppts.length > 0 ? ` (${shownAppts.length})` : ""}</h3>
+              <Link href="/dashboard/appointments" className="text-xs font-medium text-brand-600 hover:text-brand-800">View all</Link>
+            </div>
+            {shownAppts.length === 0 ? (
+              <EmptyState icon={CalendarDays} title="No appointments today" hint="Appointments booked for today will show here." />
+            ) : (
+              <ul className="divide-y divide-brand-100 overflow-y-auto max-h-72">
+                {shownAppts.map(a => {
+                  const st = effectiveApptStatus({ status: a.status, date: a.date, time: a.time || "" });
+                  return (
+                    <li key={a.id} className="flex items-center gap-3 py-2.5">
+                      <span className="w-12 shrink-0 text-sm font-semibold text-brand-700">{(a.time || "").slice(0, 5) || "—"}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-brand-800">{a.patient_name || "Patient"}</p>
+                        <p className="truncate text-xs text-gray-500">{[a.treatment, a.doctor_name ? doctorName(a.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${apptBadge(st)}`}>{st}</span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Pending Labs</p>
-            <p className="text-2xl md:text-3xl font-bold text-brand-800"><CountUp value={pendingLabs} /></p>
-            <p className="text-xs text-gray-400 mt-1">Awaiting delivery</p>
-          </div>
-        </div>
 
-        <div className="stagger grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6">
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border-l-4 border-l-orange-400 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-orange-600 uppercase tracking-wide mb-2">Pending Fees</p>
-            <p className="text-lg md:text-2xl font-bold text-orange-600">{symbol} <CountUp value={pendingFees} /></p>
-            <p className="text-xs text-gray-400 mt-1">Still to collect</p>
-          </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border-l-4 border-l-red-400 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-red-600 uppercase tracking-wide mb-2">Overdue Payments</p>
-            <p className="text-lg md:text-2xl font-bold text-red-600">{symbol} <CountUp value={pendingPayments} /></p>
-            <p className="text-xs text-gray-400 mt-1">Part of pending, past due date</p>
-          </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border-l-4 border-l-green-400 border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-green-600 uppercase tracking-wide mb-2">Revenue This Month</p>
-            <p className="text-lg md:text-2xl font-bold text-green-600">{symbol} <CountUp value={revenueThisMonth} /></p>
-            <p className="text-xs text-gray-400 mt-1">Payments received</p>
-          </div>
-          <div className="card-hover bg-white rounded-xl p-3 md:p-5 border-l-4 border-l-gold border border-brand-200 shadow-sm">
-            <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Top Treatment</p>
-            <p className="text-sm md:text-base font-bold text-brand-800 leading-tight mt-1">{topTreatment}</p>
-            <p className="text-xs text-gray-400 mt-1">Most billed</p>
-          </div>
-        </div>
-
-        {todayList.length > 0 && (
-          <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm mb-6" data-testid="today-patients">
-            <h3 className="text-sm font-semibold text-brand-800 mb-4">Today&apos;s Patients ({todayList.length})</h3>
-            <ul className="divide-y divide-brand-100">
-              {todayList.map(t => (
-                <li key={t.id} className="flex items-center gap-3 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-brand-800">{t.name}</p>
-                    <p className="truncate text-xs text-gray-500">{[t.treatment, t.doctor_name ? doctorName(t.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
-                  </div>
-                  {t.isNew && <span className="shrink-0 rounded-full bg-gold/20 px-2.5 py-1 text-xs font-semibold text-[#8a6d12]">New</span>}
-                  {t.visited && <span className="shrink-0 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-700">Visited</span>}
+          <div className={`${card} p-5 md:p-6`} data-testid="patients-trend">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-brand-600">Total patients</p>
+                <p className="mt-1 text-3xl font-bold text-brand-800"><CountUp value={totalPatients} /></p>
+              </div>
+              <div className="flex rounded-lg bg-brand-50 p-0.5 text-xs font-medium" role="group" aria-label="Group new patients by">
+                {(["day", "month"] as const).map(m => (
+                  <button key={m} type="button" aria-pressed={trendMode === m} onClick={() => setTrendMode(m)}
+                    className={`rounded-md px-3 py-1.5 ${trendMode === m ? "bg-gold text-[#0f1d3d] shadow-sm" : "text-brand-600 hover:text-brand-800"}`}>
+                    {m === "day" ? "Day wise" : "Month wise"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="mt-3 text-xs text-gray-500">New patients, {trendMode === "day" ? "last 7 days" : "last 6 months"}: <span className="font-semibold text-brand-700">{trendSum}</span></p>
+            <ul className="mt-2 space-y-1.5" data-testid="patients-per-day" aria-label="New patients">
+              {trend.map(t => (
+                <li key={t.key} className="flex items-center gap-2 text-xs">
+                  <span className="w-20 shrink-0 text-gray-500">{t.label}</span>
+                  <span className="h-2 flex-1 rounded-full bg-brand-50 overflow-hidden"><span className="block h-full rounded-full bg-gold" style={{ width: `${(t.count / trendMax) * 100}%` }} /></span>
+                  <span className={`w-8 shrink-0 text-right ${t.count > 0 ? "font-semibold text-brand-700" : "text-gray-300"}`}>{t.count > 0 ? `+${t.count}` : "—"}</span>
                 </li>
               ))}
             </ul>
           </div>
-        )}
-
-        <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm mb-6" data-testid="today-appointments">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold text-brand-800">Today&apos;s Appointments{shownAppts.length > 0 ? ` (${shownAppts.length})` : ""}</h3>
-            <Link href="/dashboard/appointments" className="text-xs font-medium text-brand-600 hover:text-brand-800">All appointments</Link>
-          </div>
-          {shownAppts.length === 0 ? (
-            <EmptyState icon={CalendarDays} title="No appointments today" hint="Appointments booked for today will show here." />
-          ) : (
-            <ul className="divide-y divide-brand-100">
-              {shownAppts.map(a => {
-                const st = effectiveApptStatus({ status: a.status, date: a.date, time: a.time || "" });
-                return (
-                  <li key={a.id} className="flex items-center gap-3 py-2.5">
-                    <span className="w-14 shrink-0 text-sm font-semibold text-brand-700">{(a.time || "").slice(0, 5) || "—"}</span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-brand-800">{a.patient_name || "Patient"}</p>
-                      <p className="truncate text-xs text-gray-500">{[a.treatment, a.doctor_name ? doctorName(a.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
-                    </div>
-                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${apptBadge(st)}`}>{st}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </div>
 
-        <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm">
+        {/* Quick actions */}
+        {actions.length > 0 && (
+          <div className={`${card} p-4 md:p-5 mb-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3`} data-testid="quick-actions">
+            {actions.map(a => (
+              <Link key={a.href} href={a.href} className="card-hover flex flex-col items-center gap-2 rounded-xl p-3 text-center hover:bg-brand-50">
+                <span className={`flex h-11 w-11 items-center justify-center rounded-xl ${a.tint}`}><a.icon className="h-5 w-5" aria-hidden="true" /></span>
+                <span className="text-xs font-medium text-brand-700">{a.label}</span>
+              </Link>
+            ))}
+          </div>
+        )}
+
+        {/* Key figures */}
+        <div className="stagger grid grid-cols-2 md:grid-cols-5 gap-3 md:gap-4 mb-4">
+          <div className={`card-hover ${card} p-4`}>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-600">Patients today</p>
+            <p className="mt-2 text-2xl font-bold text-brand-800"><CountUp value={todayPatients} /></p>
+            <p className="text-xs text-gray-400 mt-1">New + visited</p>
+          </div>
+          <div className={`card-hover ${card} p-4 border-l-4 border-l-orange-400`}>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-orange-600">Pending fees</p>
+            <p className="mt-2 text-lg md:text-xl font-bold text-orange-600">{symbol} <CountUp value={pendingFees} /></p>
+            <p className="text-xs text-gray-400 mt-1">Still to collect</p>
+          </div>
+          <div className={`card-hover ${card} p-4 border-l-4 border-l-red-400`}>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-red-600">Overdue</p>
+            <p className="mt-2 text-lg md:text-xl font-bold text-red-600">{symbol} <CountUp value={pendingPayments} /></p>
+            <p className="text-xs text-gray-400 mt-1">Past due date</p>
+          </div>
+          <div className={`card-hover ${card} p-4`}>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-600">Pending labs</p>
+            <p className="mt-2 text-2xl font-bold text-brand-800"><CountUp value={pendingLabs} /></p>
+            <p className="text-xs text-gray-400 mt-1">Awaiting delivery</p>
+          </div>
+          <div className={`card-hover ${card} p-4 border-l-4 border-l-gold col-span-2 md:col-span-1`}>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-600">Top treatment</p>
+            <p className="mt-2 text-sm font-bold text-brand-800 leading-tight">{topTreatment}</p>
+            <p className="text-xs text-gray-400 mt-1">Most billed</p>
+          </div>
+        </div>
+
+        {/* Today's patients and the latest registrations */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {todayList.length > 0 && (
+            <div className={`${card} p-4 md:p-5 lg:col-span-1`} data-testid="today-patients">
+              <h3 className="text-sm font-semibold text-brand-800 mb-3">Today&apos;s Patients ({todayList.length})</h3>
+              <ul className="divide-y divide-brand-100 overflow-y-auto max-h-80">
+                {todayList.map(t => (
+                  <li key={t.id} className="flex items-center gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-brand-800">{t.name}</p>
+                      <p className="truncate text-xs text-gray-500">{[t.treatment, t.doctor_name ? doctorName(t.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
+                    </div>
+                    {t.isNew && <span className="shrink-0 rounded-full bg-gold/20 px-2.5 py-1 text-xs font-semibold text-[#8a6d12]">New</span>}
+                    {t.visited && <span className="shrink-0 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-700">Visited</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className={todayList.length > 0 ? "lg:col-span-2" : "lg:col-span-3"}>
+        <div className="bg-white rounded-2xl p-4 md:p-5 border border-brand-200 shadow-sm">
           <h3 className="text-sm font-semibold text-brand-800 mb-4">Recent Patients</h3>
           {recentPatients.length === 0 ? (
             <EmptyState icon={Users} title="No patients yet" hint="New patients will appear here as you register them." />
@@ -377,6 +461,8 @@ export default function Dashboard() {
               </div>
             </>
           )}
+        </div>
+          </div>
         </div>
       </div>
     </div>
