@@ -69,7 +69,20 @@ export default function QueuePage() {
     setSaving(true);
     setError("");
     const supabase = createClient();
-    const known = patients.find(p => p.name.trim().toLowerCase() === name.toLowerCase());
+    let known = patients.find(p => p.name.trim().toLowerCase() === name.toLowerCase());
+    let patientNote = "";
+    // A walk-in who is not registered yet becomes a patient too, so they show up under Patients
+    if (!known) {
+      const { data: created, error: pe } = await supabase.from("patients").insert([{
+        name, phone: form.phone.trim(), address: "", age: 0,
+        doctor_name: form.doctor_name || "", treatment: form.reason.trim(),
+        fee_total: 0, fee_paid: 0, status: "Pending", clinic_id: clinicId,
+      }]).select("id, name, phone").single();
+      if (created) {
+        known = created as Patient;
+        setPatients(list => [...list, known!].sort((a, b) => a.name.localeCompare(b.name)));
+      } else patientNote = `The token was added, but the patient could not be saved to Patients: ${saveErrorMessage(pe, "patient")}`;
+    }
     const { data: todays } = await supabase.from("queue_tokens").select("token_no").eq("token_date", localToday());
     const token_no = Math.max(0, ...(todays || []).map(t => Number(t.token_no) || 0)) + 1;
     const { error: e } = await supabase.from("queue_tokens").insert([{
@@ -81,7 +94,8 @@ export default function QueuePage() {
     setSaving(false);
     if (e) { setError(e.message); return; }
     setForm({ name: "", phone: "", doctor_name: form.doctor_name, reason: "" });
-    load();
+    await load();
+    if (patientNote) setError(patientNote);
   };
 
   const setStatus = async (t: Token, status: QueueStatus) => {

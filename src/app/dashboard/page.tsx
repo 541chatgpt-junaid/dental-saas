@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { doctorName, titleCase } from "@/lib/personName";
 import EmptyState from "@/components/EmptyState";
-import { Users } from "lucide-react";
+import { CalendarDays, Users } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
@@ -11,6 +11,9 @@ import CountUp from "@/components/CountUp";
 import Link from "next/link";
 import { BellRing, ChevronRight, Globe, PackageX } from "lucide-react";
 import { useClinic } from "@/lib/ClinicContext";
+import { formatDate } from "@/lib/dateFormat";
+import { todayISO } from "@/lib/formSave";
+import { effectiveApptStatus } from "@/lib/appointments";
 import { billingByPatient, countedPayments, loadLedger, NO_BILLS, sumPaymentsBetween, type PatientBilling } from "@/lib/ledger";
 
 type RecentPatient = {
@@ -20,6 +23,14 @@ type RecentPatient = {
   treatment: string | null;
   billing: PatientBilling;
 };
+
+type TodayAppt = { id: number; patient_name: string | null; doctor_name: string | null; treatment: string | null; time: string | null; date: string; status: string };
+
+const apptBadge = (s: string) =>
+  s === "Completed" ? "bg-green-100 text-green-700" : s === "Scheduled" ? "bg-blue-100 text-blue-700" : s === "Requested" ? "bg-gold/20 text-[#8a6d12]" : s === "No-show" ? "bg-orange-100 text-orange-700" : "bg-gray-100 text-gray-600";
+
+/** The last 7 calendar days (today first) as YYYY-MM-DD in the clinic's local time */
+const lastSevenDates = () => Array.from({ length: 7 }, (_, i) => new Date(Date.now() - i * 86400000).toLocaleDateString("en-CA"));
 
 const badge = (s: string) =>
   s === "Paid" ? "bg-green-100 text-green-700" : s === "Partial" ? "bg-yellow-100 text-yellow-700" : s === "Overdue" ? "bg-red-100 text-red-700" : s === "—" ? "bg-gray-100 text-gray-500" : "bg-orange-100 text-orange-700";
@@ -40,11 +51,15 @@ export default function Dashboard() {
   const [bookingRequests, setBookingRequests] = useState(0);
   const [stockAlerts, setStockAlerts] = useState({ low: 0, expiring: 0 });
   const [recentPatients, setRecentPatients] = useState<RecentPatient[]>([]);
+  const [todayAppts, setTodayAppts] = useState<TodayAppt[]>([]);
+  const [perDay, setPerDay] = useState<{ date: string; count: number }[]>([]);
   const router = useRouter();
   const { symbol } = useCurrency();
   const { clinicId } = useClinic();
 
   const today = new Date().toISOString().split("T")[0];
+  // Cancelled bookings are not "appointments today"
+  const shownAppts = todayAppts.filter(a => a.status !== "Cancelled");
 
   // Clinics that loaded sample data in the setup wizard get a way to remove it
   useEffect(() => {
@@ -78,14 +93,25 @@ export default function Dashboard() {
       monthStart.setHours(0, 0, 0, 0);
 
       // Fetch only the columns and rows each card needs, all in parallel
-      const [total, todayRows, recent, invItems, labs, ledger] = await Promise.all([
+      const days = lastSevenDates();
+      const [total, todayRows, recent, invItems, labs, ledger, dayRows, apptRows] = await Promise.all([
         supabase.from("patients").select("id", { count: "exact", head: true }),
         supabase.from("patients").select("id", { count: "exact", head: true }).gte("created_at", today).lt("created_at", tomorrow.toISOString()),
         supabase.from("patients").select("id, name, doctor_name, treatment").order("created_at", { ascending: false }).limit(5),
         supabase.from("invoice_items").select("description"),
         supabase.from("labs").select("id", { count: "exact", head: true }).eq("status", "Pending"),
         loadLedger(supabase, { clinicId, select: "id, patient_id, status, subtotal, discount, total, amount_paid, due_date, created_at, notes" }).catch(() => null),
+        // Patients registered in the last 7 days (a day earlier on both ends covers any timezone), counted per local date below
+        supabase.from("patients").select("created_at").gte("created_at", new Date(Date.now() - 8 * 86400000).toISOString()),
+        supabase.from("appointments").select("id, patient_name, doctor_name, treatment, time, date, status").eq("date", todayISO()).order("time", { ascending: true }),
       ]);
+
+      if (dayRows.data) {
+        const counts: Record<string, number> = {};
+        dayRows.data.forEach(r => { const d = new Date(r.created_at as string).toLocaleDateString("en-CA"); counts[d] = (counts[d] || 0) + 1; });
+        setPerDay(days.map(date => ({ date, count: counts[date] || 0 })));
+      }
+      if (apptRows.data) setTodayAppts(apptRows.data as TodayAppt[]);
 
       setTotalPatients(total.count ?? 0);
       setTodayPatients(todayRows.count ?? 0);
@@ -125,7 +151,7 @@ export default function Dashboard() {
       if (stock) {
         const soon = new Date(Date.now() + 30 * 86400000).toLocaleDateString("en-CA");
         setStockAlerts({
-          low: stock.filter(m => (m.quantity ?? 0) <= (m.min_quantity ?? 0)).length,
+          low: stock.filter(m => (m.quantity ?? 0) <= 0 || (m.quantity ?? 0) <= (m.min_quantity ?? 0)).length,
           expiring: stock.filter(m => m.expiry_date && m.expiry_date <= soon).length,
         });
       }
@@ -202,6 +228,16 @@ export default function Dashboard() {
             <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Total Patients</p>
             <p className="text-2xl md:text-3xl font-bold text-brand-800"><CountUp value={totalPatients} /></p>
             <p className="text-xs text-gray-400 mt-1">All time</p>
+            {perDay.length > 0 && (
+              <ul className="mt-3 space-y-0.5 border-t border-brand-100 pt-2" aria-label="New patients in the last 7 days" data-testid="patients-per-day">
+                {perDay.map(d => (
+                  <li key={d.date} className="flex justify-between text-[11px] text-gray-500">
+                    <span>{d.date === todayISO() ? "Today" : formatDate(d.date)}</span>
+                    <span className={d.count > 0 ? "font-semibold text-brand-700" : ""}>{d.count > 0 ? `+${d.count}` : "—"}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
             <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Pending Labs</p>
@@ -231,6 +267,32 @@ export default function Dashboard() {
             <p className="text-sm md:text-base font-bold text-brand-800 leading-tight mt-1">{topTreatment}</p>
             <p className="text-xs text-gray-400 mt-1">Most billed</p>
           </div>
+        </div>
+
+        <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm mb-6" data-testid="today-appointments">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-brand-800">Today&apos;s Appointments{shownAppts.length > 0 ? ` (${shownAppts.length})` : ""}</h3>
+            <Link href="/dashboard/appointments" className="text-xs font-medium text-brand-600 hover:text-brand-800">All appointments</Link>
+          </div>
+          {shownAppts.length === 0 ? (
+            <EmptyState icon={CalendarDays} title="No appointments today" hint="Appointments booked for today will show here." />
+          ) : (
+            <ul className="divide-y divide-brand-100">
+              {shownAppts.map(a => {
+                const st = effectiveApptStatus({ status: a.status, date: a.date, time: a.time || "" });
+                return (
+                  <li key={a.id} className="flex items-center gap-3 py-2.5">
+                    <span className="w-14 shrink-0 text-sm font-semibold text-brand-700">{(a.time || "").slice(0, 5) || "—"}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-brand-800">{a.patient_name || "Patient"}</p>
+                      <p className="truncate text-xs text-gray-500">{[a.treatment, a.doctor_name ? doctorName(a.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${apptBadge(st)}`}>{st}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
 
         <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm">

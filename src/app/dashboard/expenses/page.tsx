@@ -21,6 +21,9 @@ interface Expense {
   user_id: string;
 }
 
+const PRESET_CATEGORIES = ["Rent", "Electricity", "Salary", "Internet", "Maintenance", "Other"];
+const CUSTOM = "Custom";
+
 export default function Expenses() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [labCost, setLabCost] = useState(0);
@@ -32,6 +35,8 @@ export default function Expenses() {
   const [form, setForm] = useState({
     title: "", category: "Rent", amount: "", date: todayISO(), notes: "",
   });
+  // When the category is "Custom", the clinic types its own name for it
+  const [customCategory, setCustomCategory] = useState("");
   const [saveError, setSaveError] = useState("");
   const router = useRouter();
   const { symbol } = useCurrency();
@@ -64,6 +69,7 @@ export default function Expenses() {
 
   const resetForm = () => {
     setForm({ title: "", category: "Rent", amount: "", date: todayISO(), notes: "" });
+    setCustomCategory("");
     setShowForm(false);
     setEditingId(null);
     setSaveError("");
@@ -72,9 +78,14 @@ export default function Expenses() {
   /** Validated row from the form, or an error message naming the problem */
   const expenseRow = () => {
     const amount = readAmount(form.amount, "Amount");
-    const error = firstError(!form.title.trim() && "Title is required.", amount.error, amount.value === 0 && "Amount is required.");
+    const custom = customCategory.trim().replace(/\s+/g, " ");
+    const error = firstError(
+      !form.title.trim() && "Title is required.",
+      form.category === CUSTOM && !custom && "Type the name of the custom category.",
+      amount.error, amount.value === 0 && "Amount is required.",
+    );
     if (error) return { error, row: null };
-    return { error: null, row: { title: form.title.trim(), category: form.category, amount: amount.value, date: dateOrToday(form.date), notes: form.notes } };
+    return { error: null, row: { title: form.title.trim(), category: form.category === CUSTOM ? custom.slice(0, 40) : form.category, amount: amount.value, date: dateOrToday(form.date), notes: form.notes } };
   };
 
   const handleAdd = async () => {
@@ -106,8 +117,10 @@ export default function Expenses() {
   const openEdit = (e: Expense) => {
     setEditingId(e.id);
     setSaveError("");
+    const preset = PRESET_CATEGORIES.includes(e.category);
+    setCustomCategory(preset ? "" : e.category || "");
     setForm({
-      title: e.title, category: e.category,
+      title: e.title, category: preset ? e.category : CUSTOM,
       amount: e.amount.toString(),
       date: e.date || todayISO(), notes: e.notes || "",
     });
@@ -177,8 +190,11 @@ export default function Expenses() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
               <input placeholder="Expense Title" value={form.title} onChange={e => setForm({...form, title: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <select value={form.category} onChange={e => setForm({...form, category: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
-                <option>Rent</option><option>Electricity</option><option>Salary</option><option>Internet</option><option>Maintenance</option><option>Other</option>
+                <option>Rent</option><option>Electricity</option><option>Salary</option><option>Internet</option><option>Maintenance</option><option>Other</option><option value={CUSTOM}>Custom…</option>
               </select>
+              {form.category === CUSTOM && (
+                <input aria-label="Custom category" placeholder="Custom category (e.g. Cleaning, Tea & snacks)" maxLength={40} value={customCategory} onChange={e => setCustomCategory(e.target.value)} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold md:col-span-2" />
+              )}
               <input placeholder={`Amount (${symbol})`} type="number" value={form.amount} onChange={e => setForm({...form, amount: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <div>
                 <label className="block text-xs text-brand-600 mb-1">Date</label>

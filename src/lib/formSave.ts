@@ -31,6 +31,19 @@ export function readAmount(raw: string | number | null | undefined, label: strin
   return { value, error: null };
 }
 
+/** Words a clinic types in a fee box for "no charge" */
+const NO_CHARGE = new Set(["free", "nil", "nill", "none", "no", "no charge", "n/a", "na", "-", "–", "—"]);
+
+/** A fee box: a number, or "Free" / "Nil" for no charge (stored as 0) */
+export function readFee(raw: string | number | null | undefined, label: string) {
+  const text = String(raw ?? "").trim();
+  if (NO_CHARGE.has(text.toLowerCase())) return { value: 0, error: null };
+  return readAmount(text, label);
+}
+
+/** The fee typed in a fee box as a number (Free / Nil / empty are 0) */
+export const feeNumber = (raw: string | number | null | undefined) => Math.trunc(readFee(raw, "Fee").value) || 0;
+
 /** The first error among several field checks, or null */
 export const firstError = (...errors: (string | null | undefined | false)[]) => errors.find(Boolean) || null;
 
