@@ -29,10 +29,15 @@ const daysUntil = (iso: string) => Math.round((new Date(`${iso}T00:00:00`).getTi
 const expiryState = (m: Material) => !m.expiry_date ? "none" : daysUntil(m.expiry_date) < 0 ? "expired" : daysUntil(m.expiry_date) <= 30 ? "soon" : "ok";
 const fmtExpiry = (iso: string) => formatDate(iso);
 
+/** Nothing left: shown with a red alert, whatever the minimum is set to */
+const isOut = (m: Material) => (Number(m.quantity) || 0) <= 0;
+const isLow = (m: Material) => !isOut(m) && (Number(m.quantity) || 0) <= (Number(m.min_quantity) || 0);
+
 function StockBadge({ m, small }: { m: Material; small?: boolean }) {
   const exp = expiryState(m);
-  const [label, cls] = exp === "expired" ? ["Expired", "bg-red-100 text-red-700"]
-    : m.quantity <= m.min_quantity ? ["Low Stock", "bg-red-100 text-red-700"]
+  const [label, cls] = isOut(m) ? ["Out of stock", "bg-red-600 text-white"]
+    : exp === "expired" ? ["Expired", "bg-red-100 text-red-700"]
+    : isLow(m) ? ["Low Stock", "bg-red-100 text-red-700"]
     : exp === "soon" ? ["Expiring soon", "bg-orange-100 text-orange-700"]
     : ["In Stock", "bg-green-100 text-green-700"];
   return <span className={`${small ? "px-2 py-0.5" : "px-2 py-1"} rounded-full text-xs font-medium whitespace-nowrap ${cls}`}>{label}</span>;
@@ -43,6 +48,7 @@ export default function Materials() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
   const [form, setForm] = useState({
     name: "", category: "Consumable", quantity: "",
     unit: "Box", min_quantity: "", price: "", supplier: "", expiry_date: "",
@@ -153,7 +159,10 @@ export default function Materials() {
     fetchMaterials();
   };
 
-  const lowStock = materials.filter(m => m.quantity <= m.min_quantity);
+  const outOfStock = materials.filter(isOut);
+  const lowStock = materials.filter(isLow);
+  const q = search.trim().toLowerCase();
+  const shown = q ? materials.filter(m => [m.name, m.category, m.supplier].some(v => (v || "").toLowerCase().includes(q))) : materials;
   const expired = materials.filter(m => expiryState(m) === "expired");
   const expiringSoon = materials.filter(m => expiryState(m) === "soon");
   const showAnyForm = showForm || !!editingId;
@@ -170,9 +179,10 @@ export default function Materials() {
           <button onClick={() => { resetForm(); setShowForm(true); }} className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 md:px-5 md:py-2.5 rounded-lg text-sm font-medium">+ Add</button>
         </div>
 
-        {(lowStock.length > 0 || expired.length > 0 || expiringSoon.length > 0) && (
-          <div className="stagger mb-6 grid gap-3 md:grid-cols-3">
+        {(outOfStock.length > 0 || lowStock.length > 0 || expired.length > 0 || expiringSoon.length > 0) && (
+          <div className="stagger mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {([
+              ["Out of stock", outOfStock, "border-red-300 bg-red-100 text-red-800", (m: Material) => `0 ${m.unit} left`],
               ["Low stock", lowStock, "border-red-200 bg-red-50 text-red-700", (m: Material) => `${m.quantity} ${m.unit} left`],
               ["Expired", expired, "border-red-200 bg-red-50 text-red-700", (m: Material) => `expired ${fmtExpiry(m.expiry_date!)}`],
               ["Expiring in 30 days", expiringSoon, "border-orange-200 bg-orange-50 text-orange-700", (m: Material) => `in ${daysUntil(m.expiry_date!)} days`],
@@ -218,13 +228,19 @@ export default function Materials() {
           </div>
         )}
 
+        <div className="mb-4">
+          <input aria-label="Search inventory" placeholder="Search item, category or supplier…" value={search} onChange={e => setSearch(e.target.value)} className="w-full border border-brand-200 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold bg-white" />
+        </div>
+
         <div className="bg-white rounded-xl border border-brand-100 overflow-hidden">
           <div className="md:hidden divide-y divide-brand-50">
             {materials.length === 0 ? (
               <EmptyState icon={Boxes} title="No materials yet" hint="Add items to keep track of your clinic's stock." />
+            ) : shown.length === 0 ? (
+              <EmptyState icon={Boxes} title="No items found" hint="Try a different search." />
             ) : (
-              materials.map(m => (
-                <div key={m.id} className="p-4">
+              shown.map(m => (
+                <div key={m.id} className={`p-4 ${isOut(m) ? "bg-red-50" : ""}`}>
                   <div className="flex justify-between items-start mb-1">
                     <div>
                       <p className="font-medium text-brand-800 text-sm">{m.name}</p>
@@ -262,12 +278,14 @@ export default function Materials() {
               <tbody>
                 {materials.length === 0 ? (
                   <tr><td colSpan={8}><EmptyState icon={Boxes} title="No materials yet" hint="Add items to keep track of your clinic's stock." /></td></tr>
+                ) : shown.length === 0 ? (
+                  <tr><td colSpan={8}><EmptyState icon={Boxes} title="No items found" hint="Try a different search." /></td></tr>
                 ) : (
-                  materials.map(m => (
-                    <tr key={m.id} className="border-t border-brand-50 hover:bg-brand-50">
+                  shown.map(m => (
+                    <tr key={m.id} className={`border-t border-brand-50 hover:bg-brand-50 ${isOut(m) ? "bg-red-50" : ""}`}>
                       <td className="px-4 py-3 font-medium text-brand-800">{m.name}</td>
                       <td className="px-4 py-3 text-brand-700">{m.category}</td>
-                      <td className="px-4 py-3 text-brand-700">{m.quantity} {m.unit}</td>
+                      <td className={`px-4 py-3 ${isOut(m) ? "text-red-600 font-semibold" : "text-brand-700"}`}>{m.quantity} {m.unit}</td>
                       <td className="px-4 py-3 text-brand-700">{symbol} {m.price}</td>
                       <td className="px-4 py-3 text-brand-700">{m.supplier}</td>
                       <td className={`px-4 py-3 whitespace-nowrap ${expiryState(m) === "expired" ? "text-red-600 font-medium" : expiryState(m) === "soon" ? "text-orange-600 font-medium" : "text-brand-700"}`}>{m.expiry_date ? fmtExpiry(m.expiry_date) : "—"}</td>

@@ -17,7 +17,7 @@ import { useCurrency } from "@/lib/useCurrency";
 import { useClinic } from "@/lib/ClinicContext";
 import { effectiveApptStatus } from "@/lib/appointments";
 import FormError from "@/components/FormError";
-import { dateOrToday, firstError, readAmount, saveErrorMessage, todayISO } from "@/lib/formSave";
+import { dateOrToday, feeNumber, firstError, readAmount, readFee, saveErrorMessage, todayISO } from "@/lib/formSave";
 import {
   billingByPatient, createInvoice, loadLedger, markMigrated, NO_BILLS, payPatientBalance, recordPayment,
   REGISTRATION_NOTE, setSingleItem, VISIT_NOTE, type Ledgered, type LedgerInvoiceRow, type PatientBilling,
@@ -163,7 +163,8 @@ export default function Patients() {
     name: "", phone: "", address: "", age: "",
     gender: "Male", treatment: "", doctor_name: "",
     dob: "", cnic: "", email: "", blood_group: "", emergency_contact: "", guardian: "",
-    fee_total: "", fee_paid: "",
+    fee_total: "", discount: "", fee_paid: "",
+    next_date: "", next_time: "",
   });
   const [prescriptionPresets, setPrescriptionPresets] = useState<{ id: string; group_name: string; medicine: string; dosage: string; frequency: string; duration: string; notes: string }[]>([]);
   const router = useRouter();
@@ -271,7 +272,7 @@ export default function Patients() {
   };
 
   const resetForm = () => {
-    setForm({ name: "", phone: "", address: "", age: "", gender: "Male", treatment: "", doctor_name: "", dob: "", cnic: "", email: "", blood_group: "", emergency_contact: "", guardian: "", fee_total: "", fee_paid: "" });
+    setForm({ name: "", phone: "", address: "", age: "", gender: "Male", treatment: "", doctor_name: "", dob: "", cnic: "", email: "", blood_group: "", emergency_contact: "", guardian: "", fee_total: "", discount: "", fee_paid: "", next_date: "", next_time: "" });
     setSelectedTeeth([]);
     setShowForm(false);
     setEditingPatientId(null);
@@ -297,8 +298,10 @@ export default function Patients() {
 
   /** Validate the patient form; returns an error message naming the problem, or null */
   const patientFormError = () => {
-    const fee = readAmount(form.fee_total, "Fee");
-    const paid = readAmount(form.fee_paid, "Fee paid");
+    const fee = readFee(form.fee_total, "Fee");
+    const discount = readAmount(form.discount, "Discount");
+    const paid = readFee(form.fee_paid, "Fee paid");
+    const net = Math.max(0, fee.value - discount.value);
     const age = readAmount(form.age, "Age");
     const cnic = form.cnic.trim();
     const email = form.email.trim();
@@ -308,20 +311,36 @@ export default function Patients() {
     const dobFuture = form.dob && form.dob > todayISO();
     return firstError(
       !form.name.trim() && "Patient name is required.",
-      !form.phone.trim() && "Phone number is required.",
       !cnicOk && "CNIC should be 13 digits, e.g. 12345-1234567-1.",
       !emailOk && "Please enter a valid email address.",
       dobFuture && "Date of birth can't be in the future.",
-      age.error, fee.error, paid.error,
-      paid.value > fee.value && "Fee paid can't be more than the fee.",
+      age.error, fee.error, discount.error, paid.error,
+      discount.value > fee.value && "Discount can't be more than the fee.",
+      paid.value > net && `Fee paid can't be more than the total${discount.value > 0 ? " after discount" : ""}.`,
+      (form.next_date || form.next_time) && !form.next_date && "Pick a date for the next appointment.",
+      (form.next_date || form.next_time) && !form.next_time && "Pick a time for the next appointment.",
+      form.next_date && form.next_date < todayISO() && "The next appointment can't be in the past.",
     );
+  };
+
+  /** Book the "next appointment" typed on the patient form so it shows up under Appointments; returns an error message or null */
+  const bookNextAppointment = async (supabase: ReturnType<typeof createClient>, patientId: number) => {
+    if (!form.next_date || !form.next_time) return null;
+    const { error } = await supabase.from("appointments").insert([{
+      patient_id: patientId, patient_name: form.name.trim(), doctor_name: form.doctor_name || "",
+      date: form.next_date, time: form.next_time, treatment: form.treatment || "Follow-up", notes: "",
+      status: "Scheduled", clinic_id: clinicId,
+    }]);
+    return error ? saveErrorMessage(error, "appointment") : null;
   };
 
   const handleAdd = async () => {
     const invalid = patientFormError();
     if (invalid) { setPatientError(invalid); return; }
-    const fee_total = parseInt(form.fee_total) || 0;
-    const fee_paid = parseInt(form.fee_paid) || 0;
+    const fee_gross = feeNumber(form.fee_total);
+    const discount = Math.min(fee_gross, Math.trunc(Number(form.discount)) || 0);
+    const fee_total = fee_gross - discount;   // what the patient owes after the discount
+    const fee_paid = feeNumber(form.fee_paid);
     setPatientError("");
     setLoading(true);
     const supabase = createClient();
@@ -349,10 +368,10 @@ export default function Patients() {
       return;
     }
 
-    if (fee_total > 0) {
+    if (fee_gross > 0) {
       const { id: invoiceId, error: invErr } = await createInvoice(supabase, {
-        clinicId, patientId: patient.id, notes: REGISTRATION_NOTE,
-        items: [{ description: form.treatment || "Registration / consultation", quantity: 1, unit_price: fee_total }],
+        clinicId, patientId: patient.id, notes: REGISTRATION_NOTE, discount,
+        items: [{ description: form.treatment || "Registration / consultation", quantity: 1, unit_price: fee_gross }],
       });
       if (invErr) alert(`Patient saved, but the invoice could not be created: ${invErr}`);
       if (invoiceId && fee_paid > 0) {
@@ -360,6 +379,9 @@ export default function Patients() {
         if (payErr) alert(`Patient saved, but the payment could not be recorded: ${payErr}`);
       }
     }
+
+    const apptErr = await bookNextAppointment(supabase, patient.id);
+    if (apptErr) alert(`Patient saved, but the next appointment could not be booked: ${apptErr}`);
 
     resetForm();
     setLoading(false);
@@ -369,8 +391,9 @@ export default function Patients() {
 
   const handleEditPatient = async () => {
     if (!editingPatientId) return;
-    const fee_total = parseInt(form.fee_total) || 0;
-    const fee_paid = parseInt(form.fee_paid) || 0;
+    const fee_gross = feeNumber(form.fee_total);
+    const discount = Math.min(fee_gross, Math.trunc(Number(form.discount)) || 0);
+    const fee_paid = feeNumber(form.fee_paid);
     const reg = registrationInvoice(editingPatientId);
     const invalid = firstError(
       patientFormError(),
@@ -399,12 +422,12 @@ export default function Patients() {
 
     let invoiceId = reg ? String(reg.id) : null;
     let billErr: string | null = null;
-    if (reg && fee_total !== reg.total) {
-      billErr = await setSingleItem(supabase, clinicId, String(reg.id), form.treatment || "Registration / consultation", fee_total);
-    } else if (!reg && fee_total > 0) {
+    if (reg && (fee_gross !== (Number(reg.subtotal) || 0) || discount !== (Number(reg.discount) || 0))) {
+      billErr = await setSingleItem(supabase, clinicId, String(reg.id), form.treatment || "Registration / consultation", fee_gross, discount);
+    } else if (!reg && fee_gross > 0) {
       ({ id: invoiceId, error: billErr } = await createInvoice(supabase, {
-        clinicId, patientId: editingPatientId, notes: REGISTRATION_NOTE,
-        items: [{ description: form.treatment || "Registration / consultation", quantity: 1, unit_price: fee_total }],
+        clinicId, patientId: editingPatientId, notes: REGISTRATION_NOTE, discount,
+        items: [{ description: form.treatment || "Registration / consultation", quantity: 1, unit_price: fee_gross }],
       }));
     }
     const extra = fee_paid - (reg?.amount_paid || 0);
@@ -418,6 +441,15 @@ export default function Patients() {
       fetchPatients();
       fetchInvoiceSummaries();
       setPatientError(`Patient details saved, but the registration fee was not: ${billErr}`);
+      return;
+    }
+
+    const apptErr = await bookNextAppointment(supabase, editingPatientId);
+    if (apptErr) {
+      setLoading(false);
+      fetchPatients();
+      fetchInvoiceSummaries();
+      setPatientError(`Patient details saved, but the next appointment could not be booked: ${apptErr}`);
       return;
     }
 
@@ -436,8 +468,10 @@ export default function Patients() {
       treatment: p.treatment || "", doctor_name: p.doctor_name || "",
       dob: p.dob || "", cnic: p.cnic || "", email: p.email || "",
       blood_group: p.blood_group || "", emergency_contact: p.emergency_contact || "", guardian: p.guardian || "",
-      fee_total: registrationInvoice(p.id)?.total.toString() || "",
+      fee_total: registrationInvoice(p.id)?.subtotal?.toString() || "",
+      discount: Number(registrationInvoice(p.id)?.discount) > 0 ? String(registrationInvoice(p.id)?.discount) : "",
       fee_paid: registrationInvoice(p.id)?.amount_paid.toString() || "",
+      next_date: "", next_time: "",
     });
     setSelectedTeeth(p.tooth_number ? p.tooth_number.split(", ").map(Number).filter(Boolean) : []);
     setShowForm(false);
@@ -445,8 +479,8 @@ export default function Patients() {
 
   /** Validate the visit form; returns an error message naming the problem, or null */
   const visitFormError = () => {
-    const fee = readAmount(visitForm.fee, "Visit fee");
-    const paid = readAmount(visitForm.fee_paid, "Fee paid");
+    const fee = readFee(visitForm.fee, "Visit fee");
+    const paid = readFee(visitForm.fee_paid, "Fee paid");
     return firstError(
       fee.error, paid.error,
       paid.value > fee.value && "Fee paid can't be more than the visit fee.",
@@ -457,8 +491,8 @@ export default function Patients() {
     if (!selectedPatient) return;
     const invalid = visitFormError();
     if (invalid) { setVisitError(invalid); return; }
-    const visitFee = parseInt(visitForm.fee) || 0;
-    const visitFeePaid = parseInt(visitForm.fee_paid) || 0;
+    const visitFee = feeNumber(visitForm.fee);
+    const visitFeePaid = feeNumber(visitForm.fee_paid);
     setVisitError("");
     setLoading(true);
     const supabase = createClient();
@@ -507,8 +541,8 @@ export default function Patients() {
 
   const handleEditVisit = async () => {
     if (!selectedPatient || !editingVisitId) return;
-    const visitFee = parseInt(visitForm.fee) || 0;
-    const visitFeePaid = parseInt(visitForm.fee_paid) || 0;
+    const visitFee = feeNumber(visitForm.fee);
+    const visitFeePaid = feeNumber(visitForm.fee_paid);
     const inv = visitInvoice(editingVisitId);
     const invalid = firstError(
       visitFormError(),
@@ -917,8 +951,8 @@ export default function Patients() {
                     <TreatmentSelect value={visitForm.treatment} placeholder="Select treatment performed"
                       onPick={(name, fee) => setVisitForm(f => ({ ...f, treatment: name, fee: f.fee || (fee ? String(fee) : "") }))} />
                   </div>
-                  <input placeholder={`Visit Fee (${symbol})`} type="number" value={visitForm.fee} onChange={e => setVisitForm({...visitForm, fee: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
-                  <input placeholder={`Fee Paid Now (${symbol})`} type="number" value={visitForm.fee_paid} onChange={e => setVisitForm({...visitForm, fee_paid: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <input placeholder={`Visit Fee (${symbol}, or Free / Nil)`} inputMode="decimal" value={visitForm.fee} onChange={e => setVisitForm({...visitForm, fee: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <input placeholder={`Fee Paid Now (${symbol})`} inputMode="decimal" value={visitForm.fee_paid} onChange={e => setVisitForm({...visitForm, fee_paid: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <div className="md:col-span-2">
                     {ai?.ready && selectedPatient && (
                       <div className="mb-3">
@@ -981,7 +1015,7 @@ export default function Patients() {
                 {visitForm.fee && visitForm.fee_paid && (
                   <div className="mt-3 bg-brand-50 rounded-lg px-4 py-2 flex justify-between items-center">
                     <span className="text-xs text-brand-600">Remaining for this visit:</span>
-                    <span className="text-sm font-semibold text-orange-600">{symbol} {(parseInt(visitForm.fee) || 0) - (parseInt(visitForm.fee_paid) || 0)}</span>
+                    <span className="text-sm font-semibold text-orange-600">{symbol} {feeNumber(visitForm.fee) - feeNumber(visitForm.fee_paid)}</span>
                   </div>
                 )}
                 <div className="flex gap-3 mt-4">
@@ -1268,7 +1302,7 @@ export default function Patients() {
                 <FormError message={patientError} />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4 mb-4">
                   <input placeholder="Full Name *" value={form.name} onChange={e => setForm({...form, name: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
-                  <input placeholder="Phone Number *" value={form.phone} onChange={e => setForm({...form, phone: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <input placeholder="Phone Number (optional)" value={form.phone} onChange={e => setForm({...form, phone: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <input placeholder="Address" value={form.address} onChange={e => setForm({...form, address: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <input placeholder="Age" type="number" value={form.age} onChange={e => setForm({...form, age: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <select value={form.gender} onChange={e => setForm({...form, gender: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
@@ -1295,9 +1329,23 @@ export default function Patients() {
                   <input placeholder="Guardian / next of kin" value={form.guardian} onChange={e => setForm({...form, guardian: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                 </div>
                 <ToothChart selected={selectedTeeth} onToggle={toggleTooth} />
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mt-4">
+                  <input aria-label="Initial Fee" placeholder="Initial Fee (or Free / Nil)" inputMode="decimal" value={form.fee_total} onChange={e => setForm({...form, fee_total: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <input aria-label="Discount" placeholder="Discount" type="number" min="0" value={form.discount} onChange={e => setForm({...form, discount: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <label className="block text-xs text-brand-500">Total after discount
+                    <input aria-label="Total after discount" readOnly tabIndex={-1} value={`${symbol} ${Math.max(0, feeNumber(form.fee_total) - (Math.trunc(Number(form.discount)) || 0)).toLocaleString()}`} className="mt-1 w-full border border-brand-100 bg-brand-50 rounded-lg px-3 py-2 text-sm font-semibold text-brand-800" />
+                  </label>
+                  <label className="block text-xs text-brand-500">&nbsp;
+                    <input aria-label="Fee Paid" placeholder="Fee Paid" inputMode="decimal" value={form.fee_paid} onChange={e => setForm({...form, fee_paid: e.target.value})} className="mt-1 w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  </label>
+                </div>
                 <div className="grid grid-cols-2 gap-3 md:gap-4 mt-4">
-                  <input placeholder="Initial Fee" type="number" value={form.fee_total} onChange={e => setForm({...form, fee_total: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
-                  <input placeholder="Fee Paid" type="number" value={form.fee_paid} onChange={e => setForm({...form, fee_paid: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <label className="block text-xs text-brand-500">Next appointment date (optional)
+                    <input aria-label="Next appointment date" type="date" min={todayISO()} value={form.next_date} onChange={e => setForm({...form, next_date: e.target.value})} className="mt-1 w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  </label>
+                  <label className="block text-xs text-brand-500">Next appointment time
+                    <input aria-label="Next appointment time" type="time" value={form.next_time} onChange={e => setForm({...form, next_time: e.target.value})} className="mt-1 w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  </label>
                 </div>
                 <div className="flex gap-3 mt-4">
                   <button onClick={editingPatientId ? handleEditPatient : handleAdd} disabled={loading} className="bg-brand-600 hover:bg-brand-700 text-white px-5 py-2 rounded-lg text-sm font-medium disabled:opacity-60">{loading ? "Saving…" : editingPatientId ? "Update Patient" : "Save Patient"}</button>

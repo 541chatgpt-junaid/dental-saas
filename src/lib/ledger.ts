@@ -412,13 +412,15 @@ export async function loadVatConfig(supabase: SupabaseClient, clinicId: string |
 export async function createInvoice(supabase: SupabaseClient, p: {
   clinicId: string | null; patientId: number; visitId?: number | null; notes: string;
   items: { description: string; quantity: number; unit_price: number }[];
+  /** Amount taken off the items' sum (before VAT) */
+  discount?: number;
 }) {
   const { data: invNum } = await supabase.rpc("generate_invoice_number", { p_clinic_id: p.clinicId });
   const rate = rateForNewInvoice(await loadVatConfig(supabase, p.clinicId));
-  const t = invoiceTotals(p.items.reduce((s, i) => s + i.quantity * i.unit_price, 0), 0, rate);
+  const t = invoiceTotals(p.items.reduce((s, i) => s + i.quantity * i.unit_price, 0), p.discount ?? 0, rate);
   const { data: invoice, error } = await supabase.from("invoices").insert([{
     clinic_id: p.clinicId, patient_id: p.patientId, visit_id: p.visitId ?? null, invoice_number: invNum,
-    status: t.total > 0 ? "unpaid" : "paid", subtotal: t.subtotal, discount: 0, total: t.total, amount_paid: 0, notes: p.notes,
+    status: t.total > 0 ? "unpaid" : "paid", subtotal: t.subtotal, discount: t.discount, total: t.total, amount_paid: 0, notes: p.notes,
     ...(rate > 0 ? { vat_rate: rate, vat_amount: t.vat } : {}),
   }]).select("id").single();
   if (error || !invoice) return { id: null, error: error?.message || "Could not create the invoice." };
@@ -430,7 +432,11 @@ export async function createInvoice(supabase: SupabaseClient, p: {
 }
 
 /** Set the single line item of a registration / visit invoice to a new amount; returns an error message or null */
-export async function setSingleItem(supabase: SupabaseClient, clinicId: string | null, invoiceId: string, description: string, amount: number) {
+export async function setSingleItem(supabase: SupabaseClient, clinicId: string | null, invoiceId: string, description: string, amount: number, discount?: number) {
+  if (discount !== undefined) {
+    const { error: dErr } = await supabase.from("invoices").update({ discount }).eq("id", invoiceId);
+    if (dErr) return dErr.message;
+  }
   const { data: items, error: readErr } = await supabase.from("invoice_items").select("id").eq("invoice_id", invoiceId);
   if (readErr) return readErr.message;
   let error: { message: string } | null = null;
