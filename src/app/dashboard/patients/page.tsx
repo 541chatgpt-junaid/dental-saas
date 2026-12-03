@@ -494,12 +494,17 @@ export default function Patients() {
     if (!selectedPatient) return;
     const invalid = visitFormError();
     if (invalid) { setVisitError(invalid); return; }
-    const visitFee = visitFeeOf(visitForm);
-    const visitFeePaid = feeNumber(visitForm.fee_paid);
+    // No fixed visit fee: what the patient pays now goes against what they still owe (e.g. the rest of an RCT fee),
+    // not into a new bill. Only an amount beyond the balance becomes this visit's own fee.
+    const paidNow = feeNumber(visitForm.fee_paid);
+    const noFee = !visitForm.fee.trim();
+    const toBalance = noFee && paidNow > 0 ? Math.min(paidNow, Math.max(0, invSummary(selectedPatient.id).outstanding)) : 0;
+    const visitFee = noFee ? paidNow - toBalance : feeNumber(visitForm.fee);
+    const visitFeePaid = noFee ? paidNow - toBalance : paidNow;
     setVisitError("");
     setLoading(true);
     const supabase = createClient();
-    const visitStatus = visitFeePaid >= visitFee && visitFee > 0 ? "Paid" : visitFeePaid > 0 ? "Partial" : "Pending";
+    const visitStatus = toBalance > 0 && visitFee === 0 ? "Paid" : visitFeePaid >= visitFee && visitFee > 0 ? "Paid" : visitFeePaid > 0 ? "Partial" : "Pending";
 
     const row = {
       patient_id: selectedPatient.id,
@@ -509,7 +514,7 @@ export default function Patients() {
       tooth_number: visitTeeth.join(", "),
       notes: visitForm.notes,
       fee: visitFee,
-      fee_paid: visitFeePaid,
+      fee_paid: visitFee > 0 ? visitFeePaid : toBalance,   // a visit with no bill of its own records what went to the balance
       visit_date: dateOrToday(visitForm.visit_date),
       status: visitStatus,
       clinic_id: clinicId,
@@ -521,6 +526,12 @@ export default function Patients() {
       setLoading(false);
       setVisitError(saveErrorMessage(saved.error || { message: "no record came back" }, "visit"));
       return;
+    }
+
+    // Paid toward what the patient already owed: spread over their open invoices, oldest first
+    if (toBalance > 0) {
+      const payErr = await payPatientBalance(supabase, { clinicId, patientId: selectedPatient.id, amount: toBalance, method: "Cash", note: "Paid at visit" });
+      if (payErr) alert(`Visit saved, but the payment could not be recorded: ${payErr}`);
     }
 
     // The visit fee is billed as its own invoice, linked to the visit
@@ -618,7 +629,7 @@ export default function Patients() {
 
   const handleDeleteVisit = async (v: Visit) => {
     const inv = visitInvoice(v.id);
-    if (!selectedPatient || !confirm(inv ? "Delete this visit? Its invoice will be cancelled." : "Delete this visit?")) return;
+    if (!selectedPatient || !confirm(inv ? "Delete this visit? Its invoice will be cancelled." : Number(v.fee_paid) > 0 ? "Delete this visit? The payment it recorded stays in the payment history." : "Delete this visit?")) return;
     const supabase = createClient();
     // Cancelled invoices are left out of every total; the invoice number stays used
     if (inv) {
@@ -1076,9 +1087,13 @@ export default function Patients() {
                             {v.notes && <p className="text-xs text-brand-400 mt-1 italic">{v.notes}</p>}
                           </div>
                           <div className="text-right shrink-0">
+                            {!visitInvoice(v.id) && Number(v.fee_paid) > 0 ? (
+                              <p className="text-xs text-green-600" data-testid="visit-to-balance">Paid toward balance: {symbol} {Number(v.fee_paid).toLocaleString()}</p>
+                            ) : (<>
                             <p className="text-sm font-semibold text-brand-800">{symbol} {visitBill(v).fee.toLocaleString()}</p>
                             <p className="text-xs text-green-600">Paid: {symbol} {visitBill(v).paid.toLocaleString()}</p>
                             <p className="text-xs text-orange-500">Due: {symbol} {visitBill(v).due.toLocaleString()}</p>
+                            </>)}
                             <div className="flex gap-2 mt-1 justify-end">
                               {visitBill(v).due > 0 && (
                                 <button onClick={() => handleVisitPayment(v)} className="text-brand-600 text-xs font-medium hover:underline">Pay</button>
