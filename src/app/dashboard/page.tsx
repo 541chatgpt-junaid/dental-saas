@@ -24,6 +24,8 @@ type RecentPatient = {
   billing: PatientBilling;
 };
 
+type TodayPatient = { id: number; name: string; doctor_name: string | null; treatment: string | null; isNew: boolean; visited: boolean };
+
 type TodayAppt = { id: number; patient_name: string | null; doctor_name: string | null; treatment: string | null; time: string | null; date: string; status: string };
 
 const apptBadge = (s: string) =>
@@ -51,6 +53,7 @@ export default function Dashboard() {
   const [bookingRequests, setBookingRequests] = useState(0);
   const [stockAlerts, setStockAlerts] = useState({ low: 0, expiring: 0 });
   const [recentPatients, setRecentPatients] = useState<RecentPatient[]>([]);
+  const [todayList, setTodayList] = useState<TodayPatient[]>([]);
   const [todayAppts, setTodayAppts] = useState<TodayAppt[]>([]);
   const [perDay, setPerDay] = useState<{ date: string; count: number }[]>([]);
   const router = useRouter();
@@ -94,9 +97,9 @@ export default function Dashboard() {
 
       // Fetch only the columns and rows each card needs, all in parallel
       const days = lastSevenDates();
-      const [total, todayRows, recent, invItems, labs, ledger, dayRows, apptRows] = await Promise.all([
+      const [total, todayRows, recent, invItems, labs, ledger, dayRows, apptRows, visitRows] = await Promise.all([
         supabase.from("patients").select("id", { count: "exact", head: true }),
-        supabase.from("patients").select("id", { count: "exact", head: true }).gte("created_at", today).lt("created_at", tomorrow.toISOString()),
+        supabase.from("patients").select("id, name, doctor_name, treatment").gte("created_at", today).lt("created_at", tomorrow.toISOString()).limit(300),
         supabase.from("patients").select("id, name, doctor_name, treatment").order("created_at", { ascending: false }).limit(5),
         supabase.from("invoice_items").select("description"),
         supabase.from("labs").select("id", { count: "exact", head: true }).eq("status", "Pending"),
@@ -104,6 +107,7 @@ export default function Dashboard() {
         // Patients registered in the last 7 days (a day earlier on both ends covers any timezone), counted per local date below
         supabase.from("patients").select("created_at").gte("created_at", new Date(Date.now() - 8 * 86400000).toISOString()),
         supabase.from("appointments").select("id, patient_name, doctor_name, treatment, time, date, status").eq("date", todayISO()).order("time", { ascending: true }),
+        supabase.from("visits").select("patient_id, patient_name, doctor_name, treatment").eq("visit_date", todayISO()).limit(300),
       ]);
 
       if (dayRows.data) {
@@ -114,7 +118,18 @@ export default function Dashboard() {
       if (apptRows.data) setTodayAppts(apptRows.data as TodayAppt[]);
 
       setTotalPatients(total.count ?? 0);
-      setTodayPatients(todayRows.count ?? 0);
+      // Patients today: registered today, or came for a visit today (a returning patient counts once)
+      const byId = new Map<number, TodayPatient>();
+      (todayRows.data || []).forEach(r => byId.set(Number(r.id), { id: Number(r.id), name: r.name, doctor_name: r.doctor_name, treatment: r.treatment, isNew: true, visited: false }));
+      (visitRows.data || []).forEach(v => {
+        if (v.patient_id == null) return;
+        const id = Number(v.patient_id), prev = byId.get(id);
+        if (prev) prev.visited = true;
+        else byId.set(id, { id, name: v.patient_name || "Patient", doctor_name: v.doctor_name, treatment: v.treatment, isNew: false, visited: true });
+      });
+      const todays = Array.from(byId.values());
+      setTodayList(todays);
+      setTodayPatients(todays.length);
 
       // Money cards: only the ledger (invoices + payments), drafts and cancelled invoices left out
       const byPatient = ledger ? billingByPatient(ledger.invoices) : {};
@@ -217,7 +232,7 @@ export default function Dashboard() {
           <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
             <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Patients Today</p>
             <p className="text-2xl md:text-3xl font-bold text-brand-800"><CountUp value={todayPatients} /></p>
-            <p className="text-xs text-gray-400 mt-1">New registrations</p>
+            <p className="text-xs text-gray-400 mt-1">New + visited</p>
           </div>
           <div className="card-hover bg-white rounded-xl p-3 md:p-5 border border-brand-200 shadow-sm">
             <p className="text-xs font-semibold text-brand-600 uppercase tracking-wide mb-2">Revenue Today</p>
@@ -268,6 +283,24 @@ export default function Dashboard() {
             <p className="text-xs text-gray-400 mt-1">Most billed</p>
           </div>
         </div>
+
+        {todayList.length > 0 && (
+          <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm mb-6" data-testid="today-patients">
+            <h3 className="text-sm font-semibold text-brand-800 mb-4">Today&apos;s Patients ({todayList.length})</h3>
+            <ul className="divide-y divide-brand-100">
+              {todayList.map(t => (
+                <li key={t.id} className="flex items-center gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-brand-800">{t.name}</p>
+                    <p className="truncate text-xs text-gray-500">{[t.treatment, t.doctor_name ? doctorName(t.doctor_name) : ""].filter(Boolean).join(" · ") || "—"}</p>
+                  </div>
+                  {t.isNew && <span className="shrink-0 rounded-full bg-gold/20 px-2.5 py-1 text-xs font-semibold text-[#8a6d12]">New</span>}
+                  {t.visited && <span className="shrink-0 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-700">Visited</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="bg-white rounded-xl p-4 md:p-5 border border-brand-200 shadow-sm mb-6" data-testid="today-appointments">
           <div className="flex items-center justify-between mb-4">

@@ -109,6 +109,9 @@ const lowerRight = [48,47,46,45,44,43,42,41];
 const lowerLeft = [31,32,33,34,35,36,37,38];
 
 /** A visit-day payment is dated on the visit day (noon, so the day survives any timezone) */
+/** Many clinics set no fixed fee per visit: with the fee box empty, what the patient pays now is the visit's fee */
+const visitFeeOf = (f: { fee: string; fee_paid: string }) => (f.fee.trim() ? feeNumber(f.fee) : feeNumber(f.fee_paid));
+
 const visitDateTime = (d: string) => (d && d !== new Date().toISOString().split("T")[0] ? `${d}T12:00:00.000Z` : new Date().toISOString());
 
 
@@ -483,7 +486,7 @@ export default function Patients() {
     const paid = readFee(visitForm.fee_paid, "Fee paid");
     return firstError(
       fee.error, paid.error,
-      paid.value > fee.value && "Fee paid can't be more than the visit fee.",
+      visitForm.fee.trim() && paid.value > fee.value && "Fee paid can't be more than the visit fee.",
     );
   };
 
@@ -491,7 +494,7 @@ export default function Patients() {
     if (!selectedPatient) return;
     const invalid = visitFormError();
     if (invalid) { setVisitError(invalid); return; }
-    const visitFee = feeNumber(visitForm.fee);
+    const visitFee = visitFeeOf(visitForm);
     const visitFeePaid = feeNumber(visitForm.fee_paid);
     setVisitError("");
     setLoading(true);
@@ -541,7 +544,7 @@ export default function Patients() {
 
   const handleEditVisit = async () => {
     if (!selectedPatient || !editingVisitId) return;
-    const visitFee = feeNumber(visitForm.fee);
+    const visitFee = visitFeeOf(visitForm);
     const visitFeePaid = feeNumber(visitForm.fee_paid);
     const inv = visitInvoice(editingVisitId);
     const invalid = firstError(
@@ -951,7 +954,7 @@ export default function Patients() {
                     <TreatmentSelect value={visitForm.treatment} placeholder="Select treatment performed"
                       onPick={(name, fee) => setVisitForm(f => ({ ...f, treatment: name, fee: f.fee || (fee ? String(fee) : "") }))} />
                   </div>
-                  <input placeholder={`Visit Fee (${symbol}, or Free / Nil)`} inputMode="decimal" value={visitForm.fee} onChange={e => setVisitForm({...visitForm, fee: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                  <input placeholder={`Visit Fee (${symbol}, optional, or Free / Nil)`} inputMode="decimal" value={visitForm.fee} onChange={e => setVisitForm({...visitForm, fee: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <input placeholder={`Fee Paid Now (${symbol})`} inputMode="decimal" value={visitForm.fee_paid} onChange={e => setVisitForm({...visitForm, fee_paid: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
                   <div className="md:col-span-2">
                     {ai?.ready && selectedPatient && (
