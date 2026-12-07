@@ -37,6 +37,8 @@ const WORK_TYPES = [
   "PFM Bridge","Surgical Stent","Bleaching Tray","Sport Guard",
 ];
 
+const NEW_WORK = "__new__";
+
 const MATERIALS = [
   "Zirconia","PFM (Porcelain Fused to Metal)","E-max (Lithium Disilicate)",
   "Acrylic","Metal (Cobalt Chrome)","Metal (Gold Alloy)",
@@ -279,8 +281,9 @@ export default function Labs() {
     patient_name: "", lab_name: "", work_type: "Crown",
     units: "1", shade: "", material: "Zirconia",
     given_date: todayISO(), delivery_date: "", fee: "", fee_paid: "0",
-    status: "Pending", notes: "", tooth_chart: "",
+    status: "Pending", notes: "", tooth_chart: "", price_per_unit: "",
   });
+  const [newWork, setNewWork] = useState("");          // name typed for "+ New work type"
   const router = useRouter();
   const { symbol } = useCurrency();
   const { clinicId } = useClinic();
@@ -302,7 +305,8 @@ export default function Labs() {
   }, [router]);
 
   const resetForm = () => {
-    setForm({ patient_name: "", lab_name: "", work_type: "Crown", units: "1", shade: "", material: "Zirconia", given_date: todayISO(), delivery_date: "", fee: "", fee_paid: "0", status: "Pending", notes: "", tooth_chart: "" });
+    setForm({ patient_name: "", lab_name: "", work_type: "Crown", units: "1", shade: "", material: "Zirconia", given_date: todayISO(), delivery_date: "", fee: "", fee_paid: "0", status: "Pending", notes: "", tooth_chart: "", price_per_unit: "" });
+    setNewWork("");
     setShowForm(false);
     setEditingId(null);
     setSaveError("");
@@ -313,10 +317,13 @@ export default function Labs() {
     const fee = readAmount(form.fee, "Total fee");
     const paid = readAmount(form.fee_paid, "Fee paid");
     const units = readAmount(form.units, "Units", { min: 1 });
+    const work = (form.work_type === NEW_WORK ? newWork : form.work_type).trim().replace(/\s+/g, " ").slice(0, 60);
+    const ppu = readAmount(form.price_per_unit, "Price per unit");
     const error = firstError(
       !form.patient_name.trim() && "Patient name is required.",
       !form.lab_name.trim() && "Lab name is required.",
-      fee.error, paid.error, units.error,
+      !work && "Type the name of the new work type.",
+      ppu.error, fee.error, paid.error, units.error,
       paid.value > fee.value && "Fee paid can't be more than the total fee.",
       form.delivery_date && form.given_date && form.delivery_date < form.given_date && "Delivery date can't be before the given date.",
     );
@@ -325,7 +332,7 @@ export default function Labs() {
       error: null,
       row: {
         patient_name: form.patient_name.trim(), lab_name: form.lab_name.trim(),
-        work_type: form.work_type, units: units.value,
+        work_type: work, units: units.value,
         shade: form.shade, material: form.material,
         // Given date defaults to today; an unknown delivery date is stored as empty, never as ""
         given_date: dateOrToday(form.given_date), delivery_date: dateOrNull(form.delivery_date),
@@ -364,9 +371,13 @@ export default function Labs() {
   const openEdit = (l: Lab) => {
     setEditingId(l.id);
     setSaveError("");
+    setNewWork("");
+    const unitCount = Number(l.units) || 0;
     setForm({
       patient_name: l.patient_name, lab_name: l.lab_name,
       work_type: l.work_type, units: l.units.toString(),
+      // Only the total is stored, so the per-unit price is worked back out when it divides evenly
+      price_per_unit: unitCount > 0 && Number(l.fee) > 0 && Number(l.fee) % unitCount === 0 ? String(Number(l.fee) / unitCount) : "",
       shade: l.shade || "", material: l.material,
       given_date: l.given_date || "", delivery_date: l.delivery_date || "",
       fee: l.fee.toString(), fee_paid: l.fee_paid.toString(),
@@ -410,6 +421,17 @@ export default function Labs() {
   };
 
   const showAnyForm = showForm || !!editingId;
+  // Work types: the standard list plus any new type used on a saved record, so it stays in the list next time
+  const workTypes = [...WORK_TYPES, ...Array.from(new Set(labs.map(l => (l.work_type || "").trim()).filter(w => w && !WORK_TYPES.includes(w)))).sort()];
+  const workOptions = form.work_type !== NEW_WORK && !workTypes.includes(form.work_type) ? [...workTypes, form.work_type] : workTypes;
+
+  /** Price per unit × units gives the total fee; typing the total yourself clears the unit price */
+  const setPriceOrUnits = (patch: { price_per_unit?: string; units?: string }) => setForm(prev => {
+    const next = { ...prev, ...patch };
+    const ppu = parseFloat(next.price_per_unit), units = parseInt(next.units);
+    if (next.price_per_unit.trim() && Number.isFinite(ppu) && Number.isFinite(units) && units > 0) next.fee = String(Math.round(ppu * units * 100) / 100);
+    return next;
+  });
 
   return (
     <div className="min-h-screen flex bg-brand-50">
@@ -434,14 +456,18 @@ export default function Labs() {
 
               <div>
                 <label className="block text-xs text-brand-600 mb-1">Work Type</label>
-                <select value={form.work_type} onChange={e => setForm({...form, work_type: e.target.value})} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
-                  {WORK_TYPES.map(w => <option key={w}>{w}</option>)}
+                <select aria-label="Work type" value={form.work_type} onChange={e => setForm({...form, work_type: e.target.value})} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
+                  {workOptions.map(w => <option key={w}>{w}</option>)}
+                  <option value={NEW_WORK}>+ New work type…</option>
                 </select>
+                {form.work_type === NEW_WORK && (
+                  <input aria-label="New work type" autoFocus placeholder="Name of the new work (e.g. Space Maintainer)" maxLength={60} value={newWork} onChange={e => setNewWork(e.target.value)} className="mt-2 w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                )}
               </div>
 
               <div>
                 <label className="block text-xs text-brand-600 mb-1">Units (auto from chart)</label>
-                <input type="number" value={form.units} onChange={e => setForm({...form, units: e.target.value})} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                <input type="number" value={form.units} onChange={e => setPriceOrUnits({ units: e.target.value })} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               </div>
 
               <input placeholder="Shade (e.g. A1, B2, OM2)" value={form.shade} onChange={e => setForm({...form, shade: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
@@ -462,7 +488,8 @@ export default function Labs() {
                 <input type="date" value={form.delivery_date} onChange={e => setForm({...form, delivery_date: e.target.value})} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               </div>
 
-              <input placeholder={`Total Fee (${symbol})`} type="number" value={form.fee} onChange={e => setForm({...form, fee: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+              <input aria-label="Price per unit" placeholder={`Price per unit (${symbol})`} type="number" min="0" value={form.price_per_unit} onChange={e => setPriceOrUnits({ price_per_unit: e.target.value })} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+              <input aria-label="Total fee" placeholder={`Total Fee (${symbol})`} type="number" value={form.fee} onChange={e => setForm({...form, fee: e.target.value, price_per_unit: ""})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <input placeholder={`Fee Paid (${symbol})`} type="number" value={form.fee_paid} onChange={e => setForm({...form, fee_paid: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
 
               <div>
@@ -480,9 +507,9 @@ export default function Labs() {
 
               <ToothChart
                 value={form.tooth_chart}
-                workType={form.work_type}
+                workType={form.work_type === NEW_WORK ? "Custom work" : form.work_type}
                 onChange={v => setForm(prev => ({...prev, tooth_chart: v}))}
-                onUnitsChange={u => setForm(prev => ({...prev, units: u}))}
+                onUnitsChange={u => setPriceOrUnits({ units: u })}
               />
 
             </div>

@@ -1,8 +1,8 @@
 "use client";
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { formatDate } from "@/lib/dateFormat";
 import EmptyState from "@/components/EmptyState";
-import { Boxes, Pencil, Trash2, TriangleAlert } from "lucide-react";
+import { Boxes, PackageX, Pencil, Trash2, TriangleAlert } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
@@ -29,6 +29,10 @@ const daysUntil = (iso: string) => Math.round((new Date(`${iso}T00:00:00`).getTi
 const expiryState = (m: Material) => !m.expiry_date ? "none" : daysUntil(m.expiry_date) < 0 ? "expired" : daysUntil(m.expiry_date) <= 30 ? "soon" : "ok";
 const fmtExpiry = (iso: string) => formatDate(iso);
 
+const PRESET_CATS = ["Consumable", "Instrument", "Medicine", "PPE", "Other"];
+const CUSTOM = "Custom";
+const catOf = (m: Material) => (m.category || "").trim() || "Other";
+
 /** Nothing left: shown with a red alert, whatever the minimum is set to */
 const isOut = (m: Material) => (Number(m.quantity) || 0) <= 0;
 const isLow = (m: Material) => !isOut(m) && (Number(m.quantity) || 0) <= (Number(m.min_quantity) || 0);
@@ -49,6 +53,8 @@ export default function Materials() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [cat, setCat] = useState("All");                 // category chip filter
+  const [customCategory, setCustomCategory] = useState("");
   const [form, setForm] = useState({
     name: "", category: "Consumable", quantity: "",
     unit: "Box", min_quantity: "", price: "", supplier: "", expiry_date: "",
@@ -77,6 +83,7 @@ export default function Materials() {
 
   const resetForm = () => {
     setForm({ name: "", category: "Consumable", quantity: "", unit: "Box", min_quantity: "", price: "", supplier: "", expiry_date: "" });
+    setCustomCategory("");
     setShowForm(false);
     setEditingId(null);
     setSaveError("");
@@ -87,12 +94,13 @@ export default function Materials() {
     const qty = readAmount(form.quantity, "Quantity");
     const min = readAmount(form.min_quantity, "Minimum quantity");
     const price = readAmount(form.price, "Price");
-    const error = firstError(!form.name.trim() && "Material name is required.", qty.error, min.error, price.error);
+    const custom = customCategory.trim().replace(/\s+/g, " ");
+    const error = firstError(!form.name.trim() && "Material name is required.", form.category === CUSTOM && !custom && "Type the name of the custom category.", qty.error, min.error, price.error);
     if (error) return { error, row: null };
     return {
       error: null,
       row: {
-        name: form.name.trim(), category: form.category, quantity: qty.value, unit: form.unit,
+        name: form.name.trim(), category: form.category === CUSTOM ? custom.slice(0, 40) : form.category, quantity: qty.value, unit: form.unit,
         min_quantity: min.value, price: price.value, supplier: form.supplier,
       },
     };
@@ -132,8 +140,10 @@ export default function Materials() {
     setHadExpiry(!!m.expiry_date);
     setEditingId(m.id);
     setSaveError("");
+    const preset = PRESET_CATS.includes(m.category);
+    setCustomCategory(preset ? "" : m.category || "");
     setForm({
-      name: m.name, category: m.category,
+      name: m.name, category: preset ? m.category : CUSTOM,
       quantity: m.quantity.toString(), unit: m.unit,
       min_quantity: m.min_quantity.toString(),
       price: m.price.toString(), supplier: m.supplier || "",
@@ -162,7 +172,17 @@ export default function Materials() {
   const outOfStock = materials.filter(isOut);
   const lowStock = materials.filter(isLow);
   const q = search.trim().toLowerCase();
-  const shown = q ? materials.filter(m => [m.name, m.category, m.supplier].some(v => (v || "").toLowerCase().includes(q))) : materials;
+  // Categories in use: the usual ones first, then any the clinic made up
+  const catCounts = new Map<string, number>();
+  materials.forEach(m => catCounts.set(catOf(m), (catCounts.get(catOf(m)) || 0) + 1));
+  const cats = [...PRESET_CATS.filter(c => catCounts.has(c)), ...Array.from(catCounts.keys()).filter(c => !PRESET_CATS.includes(c)).sort()];
+  const catRank = (m: Material) => cats.indexOf(catOf(m));
+  const shown = materials
+    .filter(m => cat === "All" || catOf(m) === cat)
+    .filter(m => !q || [m.name, m.category, m.supplier].some(v => (v || "").toLowerCase().includes(q)))
+    .sort((a, b) => catRank(a) - catRank(b) || (a.name || "").localeCompare(b.name || ""));
+  const startsGroup = (i: number) => i === 0 || catOf(shown[i]) !== catOf(shown[i - 1]);
+  const groupSize = (c: string) => shown.filter(m => catOf(m) === c).length;
   const expired = materials.filter(m => expiryState(m) === "expired");
   const expiringSoon = materials.filter(m => expiryState(m) === "soon");
   const showAnyForm = showForm || !!editingId;
@@ -179,10 +199,9 @@ export default function Materials() {
           <button onClick={() => { resetForm(); setShowForm(true); }} className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 md:px-5 md:py-2.5 rounded-lg text-sm font-medium">+ Add</button>
         </div>
 
-        {(outOfStock.length > 0 || lowStock.length > 0 || expired.length > 0 || expiringSoon.length > 0) && (
-          <div className="stagger mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        {(lowStock.length > 0 || expired.length > 0 || expiringSoon.length > 0) && (
+          <div className="stagger mb-6 grid gap-3 md:grid-cols-3">
             {([
-              ["Out of stock", outOfStock, "border-red-300 bg-red-100 text-red-800", (m: Material) => `0 ${m.unit} left`],
               ["Low stock", lowStock, "border-red-200 bg-red-50 text-red-700", (m: Material) => `${m.quantity} ${m.unit} left`],
               ["Expired", expired, "border-red-200 bg-red-50 text-red-700", (m: Material) => `expired ${fmtExpiry(m.expiry_date!)}`],
               ["Expiring in 30 days", expiringSoon, "border-orange-200 bg-orange-50 text-orange-700", (m: Material) => `in ${daysUntil(m.expiry_date!)} days`],
@@ -205,8 +224,11 @@ export default function Materials() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
               <input placeholder="Material Name" value={form.name} onChange={e => setForm({...form, name: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <select value={form.category} onChange={e => setForm({...form, category: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
-                <option>Consumable</option><option>Instrument</option><option>Medicine</option><option>PPE</option><option>Other</option>
+                <option>Consumable</option><option>Instrument</option><option>Medicine</option><option>PPE</option><option>Other</option><option value={CUSTOM}>Custom…</option>
               </select>
+              {form.category === CUSTOM && (
+                <input aria-label="Custom category" placeholder="New category name (e.g. Orthodontics)" maxLength={40} value={customCategory} onChange={e => setCustomCategory(e.target.value)} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold md:col-span-2" />
+              )}
               <input placeholder="Quantity" type="number" value={form.quantity} onChange={e => setForm({...form, quantity: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
               <select value={form.unit} onChange={e => setForm({...form, unit: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
                 <option>Box</option><option>Piece</option><option>Pack</option><option>Bottle</option><option>Tube</option><option>Roll</option>
@@ -232,15 +254,46 @@ export default function Materials() {
           <input aria-label="Search inventory" placeholder="Search item, category or supplier…" value={search} onChange={e => setSearch(e.target.value)} className="w-full border border-brand-200 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold bg-white" />
         </div>
 
-        <div className="bg-white rounded-xl border border-brand-100 overflow-hidden">
+        {cats.length > 0 && (
+          <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by category" data-testid="category-chips">
+            {["All", ...cats].map(c => (
+              <button key={c} type="button" aria-pressed={cat === c} onClick={() => setCat(c)}
+                className={`rounded-full px-3 py-1.5 text-xs font-medium ${cat === c ? "bg-brand-600 text-white" : "bg-white text-brand-700 border border-brand-200 hover:border-gold"}`}>
+                {c} <span className={cat === c ? "text-white/70" : "text-brand-400"}>{c === "All" ? materials.length : catCounts.get(c)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px] items-start">
+          {/* Dedicated column: everything that has run out */}
+          <aside className="order-first lg:order-last rounded-xl border border-red-200 bg-red-50 p-4 lg:sticky lg:top-4" data-testid="out-of-stock-column" aria-label="Out of stock">
+            <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-red-700"><PackageX className="h-4 w-4" aria-hidden="true" />Out of stock ({outOfStock.length})</p>
+            {outOfStock.length === 0 ? (
+              <p className="text-xs text-red-600/80">Nothing has run out. Items that reach 0 are listed here.</p>
+            ) : (
+              <ul className="space-y-2 max-h-[28rem] overflow-y-auto">
+                {outOfStock.map(m => (
+                  <li key={m.id} className="rounded-lg bg-white border border-red-100 px-3 py-2">
+                    <p className="text-sm font-medium text-brand-800">{m.name}</p>
+                    <p className="text-xs text-red-600">0 {m.unit} left · {catOf(m)}{m.supplier ? ` · ${m.supplier}` : ""}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+
+        <div className="bg-white rounded-xl border border-brand-100 overflow-hidden min-w-0">
           <div className="md:hidden divide-y divide-brand-50">
             {materials.length === 0 ? (
               <EmptyState icon={Boxes} title="No materials yet" hint="Add items to keep track of your clinic's stock." />
             ) : shown.length === 0 ? (
               <EmptyState icon={Boxes} title="No items found" hint="Try a different search." />
             ) : (
-              shown.map(m => (
-                <div key={m.id} className={`p-4 ${isOut(m) ? "bg-red-50" : ""}`}>
+              shown.map((m, i) => (
+                <Fragment key={m.id}>
+                {startsGroup(i) && <p className="bg-brand-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-brand-500">{catOf(m)} ({groupSize(catOf(m))})</p>}
+                <div className={`p-4 ${isOut(m) ? "bg-red-50" : ""}`}>
                   <div className="flex justify-between items-start mb-1">
                     <div>
                       <p className="font-medium text-brand-800 text-sm">{m.name}</p>
@@ -258,6 +311,7 @@ export default function Materials() {
                     </div>
                   </div>
                 </div>
+                </Fragment>
               ))
             )}
           </div>
@@ -281,8 +335,10 @@ export default function Materials() {
                 ) : shown.length === 0 ? (
                   <tr><td colSpan={8}><EmptyState icon={Boxes} title="No items found" hint="Try a different search." /></td></tr>
                 ) : (
-                  shown.map(m => (
-                    <tr key={m.id} className={`border-t border-brand-50 hover:bg-brand-50 ${isOut(m) ? "bg-red-50" : ""}`}>
+                  shown.map((m, i) => (
+                    <Fragment key={m.id}>
+                    {startsGroup(i) && <tr className="bg-brand-50"><td colSpan={8} className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-brand-500">{catOf(m)} ({groupSize(catOf(m))})</td></tr>}
+                    <tr className={`border-t border-brand-50 hover:bg-brand-50 ${isOut(m) ? "bg-red-50" : ""}`}>
                       <td className="px-4 py-3 font-medium text-brand-800">{m.name}</td>
                       <td className="px-4 py-3 text-brand-700">{m.category}</td>
                       <td className={`px-4 py-3 ${isOut(m) ? "text-red-600 font-semibold" : "text-brand-700"}`}>{m.quantity} {m.unit}</td>
@@ -301,11 +357,13 @@ export default function Materials() {
                         </div>
                       </td>
                     </tr>
+                    </Fragment>
                   ))
                 )}
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       </div>
     </div>

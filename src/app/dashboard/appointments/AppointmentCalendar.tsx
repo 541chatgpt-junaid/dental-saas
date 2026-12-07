@@ -40,12 +40,13 @@ const STATUS_CLS: Record<string, string> = {
   Scheduled: "border-l-blue-500 bg-blue-50",
   Requested: "border-l-gold bg-gold/10",
   Completed: "border-l-green-500 bg-green-50",
+  Arrived: "border-l-teal-500 bg-teal-50",
   "No-show": "border-l-orange-400 bg-orange-50",
   Cancelled: "border-l-red-400 bg-red-50 opacity-60",
 };
 
 export default function AppointmentCalendar({
-  view, date, onDateChange, appointments, doctors, onSelect, onNew,
+  view, date, onDateChange, appointments, doctors, onSelect, onNew, isOff,
 }: {
   view: "day" | "week";
   date: string;
@@ -54,6 +55,8 @@ export default function AppointmentCalendar({
   doctors: string[];
   onSelect: (a: CalAppointment) => void;
   onNew: (date: string, time: string, doctor: string) => void;
+  /** True when the clinic is closed on that YYYY-MM-DD */
+  isOff?: (date: string) => boolean;
 }) {
   const days = useMemo(() => {
     if (view === "day") return [date];
@@ -108,6 +111,10 @@ export default function AppointmentCalendar({
           className="ml-auto rounded-lg border border-brand-200 px-2 py-1 text-xs text-brand-700 focus:outline-none focus:ring-2 focus:ring-gold/50" />
       </div>
 
+      {view === "day" && isOff?.(date) && (
+        <p className="border-b border-brand-100 bg-brand-100/70 px-4 py-2 text-xs font-medium text-brand-600" data-testid="off-day-banner">The clinic is off on this day.</p>
+      )}
+
       {clashCount > 0 && (
         <p className="flex items-center gap-2 border-b border-red-100 bg-red-50 px-4 py-2 text-xs font-medium text-red-700">
           <AlertTriangle className="h-4 w-4" /> {clashCount} appointments are double-booked (same doctor, same time). They are outlined in red.
@@ -119,7 +126,9 @@ export default function AppointmentCalendar({
           {/* Header */}
           <div className="sticky left-0 z-10 border-b border-brand-100 bg-white" />
           {columns.map(c => (
-            <div key={c.key} className={`border-b border-l border-brand-100 px-2 py-2 text-center text-xs font-semibold ${c.date === today && view === "week" ? "bg-gold/10 text-brand-800" : "text-brand-700"}`}>{c.title}</div>
+            <div key={c.key} className={`border-b border-l border-brand-100 px-2 py-2 text-center text-xs font-semibold ${isOff?.(c.date) ? "bg-brand-100 text-brand-500" : c.date === today && view === "week" ? "bg-gold/10 text-brand-800" : "text-brand-700"}`}>
+              {c.title}{isOff?.(c.date) && view === "week" && <span className="ml-1 rounded-full bg-brand-200 px-1.5 py-0.5 text-[10px] font-semibold text-brand-600">Off</span>}
+            </div>
           ))}
 
           {/* Time rail */}
@@ -133,7 +142,7 @@ export default function AppointmentCalendar({
           {columns.map(c => {
             const colAppts = visible.filter(a => a.date === c.date && (view === "week" || norm(a.doctor_name) === norm(c.doctor)));
             return (
-              <div key={c.key} className="relative border-l border-brand-100">
+              <div key={c.key} className={`relative border-l border-brand-100 ${isOff?.(c.date) ? "bg-brand-100/60" : ""}`}>
                 {slots.map(s => (
                   <button key={s} type="button" style={{ height: ROW_H }} aria-label={`New appointment ${c.title} ${label(s)}`}
                     onClick={() => onNew(c.date, `${pad(Math.floor(s / 60))}:${pad(s % 60)}`, c.doctor)}
