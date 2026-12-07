@@ -14,6 +14,7 @@ import { useClinic } from "@/lib/ClinicContext";
 import { formatDate } from "@/lib/dateFormat";
 import { todayISO } from "@/lib/formSave";
 import { effectiveApptStatus } from "@/lib/appointments";
+import { useClinicDays } from "@/lib/useClinicDays";
 import { billingByPatient, countedPayments, loadLedger, NO_BILLS, sumPaymentsBetween, type PatientBilling } from "@/lib/ledger";
 
 type RecentPatient = {
@@ -29,7 +30,7 @@ type TodayPatient = { id: number; name: string; doctor_name: string | null; trea
 type TodayAppt = { id: number; patient_name: string | null; doctor_name: string | null; treatment: string | null; time: string | null; date: string; status: string };
 
 const apptBadge = (s: string) =>
-  s === "Completed" ? "bg-green-100 text-green-700" : s === "Scheduled" ? "bg-blue-100 text-blue-700" : s === "Requested" ? "bg-gold/20 text-[#8a6d12]" : s === "No-show" ? "bg-orange-100 text-orange-700" : "bg-gray-100 text-gray-600";
+  s === "Completed" ? "bg-green-100 text-green-700" : s === "Scheduled" ? "bg-blue-100 text-blue-700" : s === "Requested" ? "bg-gold/20 text-[#8a6d12]" : s === "No-show" ? "bg-orange-100 text-orange-700" : s === "Arrived" ? "bg-teal-100 text-teal-700" : "bg-gray-100 text-gray-600";
 
 /** The last 7 calendar days (today first) as YYYY-MM-DD in the clinic's local time */
 const lastSevenDates = () => Array.from({ length: 7 }, (_, i) => new Date(Date.now() - i * 86400000).toLocaleDateString("en-CA"));
@@ -103,6 +104,7 @@ export default function Dashboard() {
   const router = useRouter();
   const { symbol } = useCurrency();
   const { clinicId } = useClinic();
+  const { isOff } = useClinicDays();
 
   const today = new Date().toISOString().split("T")[0];
   // Cancelled bookings are not "appointments today"
@@ -340,13 +342,18 @@ export default function Dashboard() {
             </div>
             <p className="mt-3 text-xs text-gray-500">New patients, {trendMode === "day" ? "last 7 days" : "last 6 months"}: <span className="font-semibold text-brand-700">{trendSum}</span></p>
             <ul className="mt-2 space-y-1.5" data-testid="patients-per-day" aria-label="New patients">
-              {trend.map(t => (
-                <li key={t.key} className="flex items-center gap-2 text-xs">
-                  <span className="w-20 shrink-0 text-gray-500">{t.label}</span>
-                  <span className="h-2 flex-1 rounded-full bg-brand-50 overflow-hidden"><span className="block h-full rounded-full bg-gold" style={{ width: `${(t.count / trendMax) * 100}%` }} /></span>
-                  <span className={`w-8 shrink-0 text-right ${t.count > 0 ? "font-semibold text-brand-700" : "text-gray-300"}`}>{t.count > 0 ? `+${t.count}` : "—"}</span>
-                </li>
-              ))}
+              {trend.map(t => {
+                const off = trendMode === "day" && isOff(t.key);
+                return (
+                  <li key={t.key} className="flex items-center gap-2 text-xs" data-off={off || undefined}>
+                    <span className="w-20 shrink-0 text-gray-500">{t.label}{off && t.count > 0 && <span className="ml-1 rounded-full bg-brand-100 px-1 text-[9px] font-semibold text-brand-500">Off</span>}</span>
+                    <span className="h-2 flex-1 rounded-full bg-brand-50 overflow-hidden"><span className={`block h-full rounded-full ${off ? "bg-brand-300" : "bg-gold"}`} style={{ width: `${(t.count / trendMax) * 100}%` }} /></span>
+                    <span className={`w-8 shrink-0 text-right ${t.count > 0 ? "font-semibold text-brand-700" : "text-gray-300"}`}>
+                      {t.count > 0 ? `+${t.count}` : off ? <span className="rounded-full bg-brand-100 px-1.5 py-0.5 text-[10px] font-semibold text-brand-500">Off</span> : "—"}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </div>

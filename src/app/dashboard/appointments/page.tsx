@@ -15,6 +15,7 @@ import AiDraftModal from "@/components/AiDraftModal";
 import { useAiStatus } from "@/lib/useAi";
 import { CalendarDays, CalendarRange, List } from "lucide-react";
 import AppointmentCalendar, { slotKey } from "./AppointmentCalendar";
+import { useClinicDays } from "@/lib/useClinicDays";
 import TreatmentSelect from "@/components/TreatmentSelect";
 import FormError from "@/components/FormError";
 import { dateOrToday, firstError, saveErrorMessage, todayISO } from "@/lib/formSave";
@@ -248,11 +249,13 @@ export default function Appointments() {
       status === "Scheduled" ? "bg-blue-100 text-blue-700" :
       status === "Requested" ? "bg-gold/20 text-[#8a6d12]" :
       status === "No-show" ? "bg-orange-100 text-orange-700" :
+      status === "Arrived" ? "bg-teal-100 text-teal-700" :
       "bg-red-100 text-red-700"
     }`}>{status}</span>
   );
 
 
+  const { isOff } = useClinicDays();
   const ai = useAiStatus();
   const [aiAppt, setAiAppt] = useState<Appointment | null>(null);
   /** After a completed visit: draft the review request with AI (staff review and approve it before it is queued) */
@@ -290,6 +293,11 @@ export default function Appointments() {
             <a href={reminderLink(a)} target="_blank" rel="noreferrer" title="Send WhatsApp reminder" className="text-[#128C7E] text-xs font-medium"><MessageCircle className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Remind</a>
           </>
         )}
+        {st === NO_SHOW && <button onClick={() => updateStatus(a.id, "Arrived")} title="The patient came after the booked time" className="text-green-600 text-xs font-semibold"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Arrived</button>}
+        {st === "Arrived" && <>
+            <button onClick={() => updateStatus(a.id, "Completed")} className="text-green-600 text-xs font-medium"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Done</button>
+            <button onClick={() => updateStatus(a.id, "Cancelled")} className="text-red-500 text-xs font-medium"><X className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Cancel</button>
+          </>}
         {st === NO_SHOW && <button onClick={() => rebook(a)} className="text-brand-600 text-xs font-semibold"><RotateCcw className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Rebook</button>}
         {reviewButton(a)}
         <button onClick={() => openEdit(a)} className="text-brand-600 text-xs font-medium"><Pencil className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Edit</button>
@@ -367,6 +375,7 @@ export default function Appointments() {
               <div>
                 <label className="block text-xs text-brand-600 mb-1">Date</label>
                 <input type="date" value={form.date} onChange={e => setForm({...form, date: e.target.value})} className="w-full border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold" />
+                {form.date && isOff(form.date) && <p className="mt-1 text-xs font-medium text-orange-600" data-testid="off-day-warning">The clinic is off on this day.</p>}
               </div>
               <div>
                 <label className="block text-xs text-brand-600 mb-1">Time</label>
@@ -376,6 +385,7 @@ export default function Appointments() {
                 onPick={(name) => setForm({ ...form, treatment: name })} />
               <select value={form.status} onChange={e => setForm({...form, status: e.target.value})} className="border border-brand-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gold/50 focus:border-gold">
                 <option>Scheduled</option>
+                <option>Arrived</option>
                 <option>Completed</option>
                 <option>Cancelled</option>
               </select>
@@ -399,6 +409,7 @@ export default function Appointments() {
             doctors={doctors.map(d => d.name)}
             onSelect={a => { const full = appointments.find(x => x.id === a.id); if (full) openEdit(full); }}
             onNew={newAt}
+            isOff={isOff}
           />
         ) : (<>
         {/* Today's Appointments */}
@@ -458,7 +469,12 @@ export default function Appointments() {
                               </>
                             )}
                             {effectiveApptStatus(a) === "Scheduled" && <a href={reminderLink(a)} target="_blank" rel="noreferrer" title="Send WhatsApp reminder" className="text-[#128C7E] text-xs font-medium"><MessageCircle className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Remind</a>}
-                                {effectiveApptStatus(a) === NO_SHOW && <button onClick={() => rebook(a)} className="text-brand-600 text-xs font-semibold"><RotateCcw className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Rebook</button>}
+                                {effectiveApptStatus(a) === NO_SHOW && <button onClick={() => updateStatus(a.id, "Arrived")} title="The patient came after the booked time" className="text-green-600 text-xs font-semibold"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Arrived</button>}
+{effectiveApptStatus(a) === "Arrived" && <>
+            <button onClick={() => updateStatus(a.id, "Completed")} className="text-green-600 text-xs font-medium"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Done</button>
+            <button onClick={() => updateStatus(a.id, "Cancelled")} className="text-red-500 text-xs font-medium"><X className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Cancel</button>
+          </>}
+{effectiveApptStatus(a) === NO_SHOW && <button onClick={() => rebook(a)} className="text-brand-600 text-xs font-semibold"><RotateCcw className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Rebook</button>}
         {reviewButton(a)}
                             <button onClick={() => openEdit(a)} className="text-brand-600 text-xs font-medium"><Pencil className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Edit</button>
                             <button aria-label="Delete" title="Delete" onClick={() => deleteAppointment(a.id)} className="text-red-400 text-xs font-medium"><Trash2 className="inline h-4 w-4" aria-hidden="true" /></button>
@@ -532,7 +548,12 @@ export default function Appointments() {
                               </>
                             )}
                             {effectiveApptStatus(a) === "Scheduled" && <a href={reminderLink(a)} target="_blank" rel="noreferrer" title="Send WhatsApp reminder" className="text-[#128C7E] text-xs font-medium"><MessageCircle className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Remind</a>}
-                                {effectiveApptStatus(a) === NO_SHOW && <button onClick={() => rebook(a)} className="text-brand-600 text-xs font-semibold"><RotateCcw className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Rebook</button>}
+                                {effectiveApptStatus(a) === NO_SHOW && <button onClick={() => updateStatus(a.id, "Arrived")} title="The patient came after the booked time" className="text-green-600 text-xs font-semibold"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Arrived</button>}
+{effectiveApptStatus(a) === "Arrived" && <>
+            <button onClick={() => updateStatus(a.id, "Completed")} className="text-green-600 text-xs font-medium"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Done</button>
+            <button onClick={() => updateStatus(a.id, "Cancelled")} className="text-red-500 text-xs font-medium"><X className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Cancel</button>
+          </>}
+{effectiveApptStatus(a) === NO_SHOW && <button onClick={() => rebook(a)} className="text-brand-600 text-xs font-semibold"><RotateCcw className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Rebook</button>}
         {reviewButton(a)}
                             <button onClick={() => openEdit(a)} className="text-brand-600 text-xs font-medium"><Pencil className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Edit</button>
                             <button aria-label="Delete" title="Delete" onClick={() => deleteAppointment(a.id)} className="text-red-400 text-xs font-medium"><Trash2 className="inline h-4 w-4" aria-hidden="true" /></button>

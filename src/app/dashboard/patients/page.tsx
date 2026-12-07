@@ -830,6 +830,7 @@ export default function Patients() {
       status === "Partial" ? "bg-yellow-100 text-yellow-700" :
       status === "Completed" ? "bg-green-100 text-green-700" :
       status === "Scheduled" ? "bg-blue-100 text-blue-700" :
+      status === "Arrived" ? "bg-teal-100 text-teal-700" :
       status === "Cancelled" ? "bg-red-100 text-red-700" :
       status === "Overdue" ? "bg-red-100 text-red-700" :
       status === "—" ? "bg-gray-100 text-gray-500" :
@@ -1195,7 +1196,10 @@ export default function Patients() {
                           </div>
                           <div className="text-right shrink-0 flex flex-col items-end gap-1">
                             <StatusBadge status={effectiveApptStatus(a)} />
-                            {effectiveApptStatus(a) === "Scheduled" && (
+                            {effectiveApptStatus(a) === "No-show" && (
+                              <button onClick={() => updateAppointmentStatus(a.id, "Arrived")} title="The patient came after the booked time" className="text-green-600 text-xs font-medium mt-1"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Arrived</button>
+                            )}
+                            {(effectiveApptStatus(a) === "Scheduled" || effectiveApptStatus(a) === "Arrived") && (
                               <div className="flex gap-2 mt-1">
                                 <button onClick={() => updateAppointmentStatus(a.id, "Completed")} className="text-green-600 text-xs font-medium"><Check className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Done</button>
                                 <button onClick={() => updateAppointmentStatus(a.id, "Cancelled")} className="text-red-500 text-xs font-medium"><X className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />Cancel</button>
